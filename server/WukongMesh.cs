@@ -488,6 +488,8 @@ public sealed class WukongRig
 
 public sealed class WukongScene
 {
+    // Animation and combat share rig units. Convert the whole fighter, including effects, to arena units.
+    const double FighterScale=0.72;
     WukongRig rig;
     readonly TranslateTransform3D location = new TranslateTransform3D();
     readonly TranslateTransform3D shadowPosition = new TranslateTransform3D();
@@ -603,6 +605,9 @@ public sealed class WukongScene
     public WukongScene(WukongRig rig) {
         this.rig=rig;
         Health=100;
+        var scale=new ScaleTransform3D(FighterScale,FighterScale,FighterScale);
+        scale.Freeze();
+        Model.Transform=scale;
         var pose=new Transform3DGroup();
         pose.Children.Add(new RotateTransform3D(flip,0,1.65,0));
         pose.Children.Add(new RotateTransform3D(recoil,0,1.5,0));
@@ -664,7 +669,7 @@ public sealed class WukongScene
             break;
         }
     }
-    const double ArenaLimit=14;
+    const double ArenaLimit=14/FighterScale;
     // Ground-plane body circles, independent of animated weapons and effects.
     const double BodyRadius=1.25;
     Point GroundPosition { get { return new Point(location.OffsetX,location.OffsetZ); } }
@@ -899,12 +904,12 @@ public sealed class WukongScene
     public Point3D CameraFocus {
         get {
             double heading=facing.Angle*Math.PI/180;
-            return new Point3D(location.OffsetX+Math.Sin(heading)*actionFraming*0.9,
-                1.95+location.OffsetY*0.32,location.OffsetZ+Math.Cos(heading)*actionFraming*0.9);
+            return Model.Transform.Transform(new Point3D(location.OffsetX+Math.Sin(heading)*actionFraming*0.9,
+                1.95+location.OffsetY*0.32,location.OffsetZ+Math.Cos(heading)*actionFraming*0.9));
         }
     }
-    public double CameraDistance { get { return 8.8+2.2*actionFraming; } }
-    public Rect3D Bounds { get { return body.Bounds; } }
+    public double CameraDistance { get { return 10.8+2.2*actionFraming; } }
+    public Rect3D Bounds { get { return Model.Transform.TransformBounds(body.Bounds); } }
 
 }
 
