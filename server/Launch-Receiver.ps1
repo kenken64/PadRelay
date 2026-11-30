@@ -67,8 +67,9 @@ $names = @(
     'LTPercent','RTPercent','LTTrack','RTTrack',
     'DpadUp','DpadLeft','DpadDown','DpadRight','LiveDot','LiveText','Player1','Player2',
     'ActivityBox','ClearButton','ButtonGrid',
-    'ModelVisibility','ModelEyeSlash','CharacterCard','Dashboard','PreviewHost','WukongPreview','FullscreenOverlay','FullscreenHost','EnterFullscreen','ExitFullscreen',
-    'CharacterName','ChooseModel','FullscreenChooseModel','Wukong','WukongCamera','WukongFloor','WukongImpact','SpinTrail','SpinButton','SlamButton','JumpButton','FightButton','DodgeButton','RunToggle','ResetCamera','WukongYaw','WukongFlip','WukongMove','WukongHint'
+    'ModelVisibility','ModelEyeSlash','CharacterCard','ConnectedPreview','Dashboard','PreviewHost','ArenaView','WukongPreview','FullscreenOverlay','FullscreenHost','EnterFullscreen','ExitFullscreen',
+    'CharacterName','ChooseModel','ChooseModelP2','FullscreenChooseModel','FullscreenChooseModelP2','CharacterP1','CharacterP2','WukongCamera','WukongFloor','SpinButton','SlamButton','JumpButton','FightButton','DodgeButton','RunToggle','ResetCamera','WukongHint',
+    'P1Hud','P2Hud','P1Vitals','P2Vitals','P1Fighter','P2Fighter','P1Health','P2Health','KnockoutText'
 )
 $script:ui = @{}
 foreach ($name in $names) {
@@ -267,7 +268,7 @@ function Set-WukongFullscreen([bool]$enabled) {
             MaxWidth = $window.MaxWidth; MaxHeight = $window.MaxHeight
         }
         $script:ui.PreviewHost.Child = $null
-        $script:ui.FullscreenHost.Child = $script:ui.WukongPreview
+        $script:ui.FullscreenHost.Child = $script:ui.ArenaView
         $script:ui.Dashboard.Visibility = 'Collapsed'
         $script:ui.FullscreenOverlay.Visibility = 'Visible'
         $window.WindowState = 'Normal'
@@ -285,12 +286,13 @@ function Set-WukongFullscreen([bool]$enabled) {
         $window.MaxHeight = $script:dashboardWindow.MaxHeight
         $window.WindowState = $script:dashboardWindow.State
         $script:ui.FullscreenHost.Child = $null
-        $script:ui.PreviewHost.Child = $script:ui.WukongPreview
+        $script:ui.PreviewHost.Child = $script:ui.ArenaView
         $script:ui.FullscreenOverlay.Visibility = 'Collapsed'
         $script:ui.Dashboard.Visibility = 'Visible'
         $script:ui.WukongCamera.FieldOfView = 49
         [void]$script:ui.EnterFullscreen.Focus()
     }
+    Update-VersusMode
 }
 
 function Get-AnimationRole([string]$name) {
@@ -437,22 +439,83 @@ function Get-CharacterName([string]$path) {
     return $stem
 }
 
-function Select-Character([string]$path) {
-    $rig = Read-CharacterRig $path
-    if ($script:scene) {
-        $script:scene.SelectRig($rig)
+$script:actors = @{}
+$script:rigs = @{}
+$script:characterPaths = @{}
+$script:neutral = [int[]]@(0,0,0,0,0,0,0)
+$script:modelPickers = @{
+    P1 = @($script:ui.ChooseModel,$script:ui.FullscreenChooseModel)
+    P2 = @($script:ui.ChooseModelP2,$script:ui.FullscreenChooseModelP2)
+}
+
+function Update-FighterHealth([string]$slot) {
+    $actor = $script:actors[$slot]
+    $script:ui["${slot}Health"].Value = $actor.Health
+    $script:ui["${slot}Vitals"].Text = if ($actor.Health -eq 0) {
+        "KO  ·  Respawn in $($actor.RespawnSeconds)s"
+    } elseif ($actor.Protected) {
+        "$($actor.Health) HP  ·  Protected"
     } else {
-        $script:scene = [WukongScene]::new($rig, $script:ui.WukongCamera, $script:ui.WukongMove, $script:ui.WukongYaw, $script:ui.WukongFlip)
-        $script:ui.WukongImpact.Content = $script:scene.Impact
-        $script:ui.SpinTrail.Content = $script:scene.SpinTrail
-        $script:scene.Step(0)
+        "$($actor.Health) HP"
     }
-    $script:ui.Wukong.Content = $rig.Model
-    $script:characterPath = $path
-    $script:ui.CharacterName.Text = Get-CharacterName $path
-    $script:ui.FullscreenChooseModel.Content = $script:ui.CharacterName.Text + ' ▾'
-    $script:ui.WukongHint.Text = 'Left stick to walk · Right stick to orbit'
-    return $rig
+}
+
+function Update-VersusMode {
+    $full = $script:ui.FullscreenOverlay.Visibility -eq 'Visible'
+    $script:versus = $full -and $script:ui.CharacterP1.Content -and $script:ui.CharacterP2.Content
+    if (!$script:versus) { $script:ui.KnockoutText.Visibility = 'Collapsed' }
+    foreach ($slot in 'P1','P2') {
+        if ($script:actors[$slot]) { $script:actors[$slot].SetVersus($script:versus,($slot -eq 'P2')) }
+        $present = $full -and $script:ui["Character$slot"].Content
+        $script:ui["${slot}Hud"].Visibility = if ($present) { 'Visible' } else { 'Collapsed' }
+        if ($present) { Update-FighterHealth $slot }
+    }
+}
+
+function Update-PreviewRoster {
+    if (!$script:previewCamera) { return }
+    foreach ($slot in 'P1','P2') {
+        $hostVisual = $script:ui["Character$slot"]
+        $actor = $script:actors[$slot]
+        if (!$script:players.ContainsKey($slot) -or !$actor) { $hostVisual.Content = $null; continue }
+        $other = if ($slot -eq 'P1') { 'P2' } else { 'P1' }
+        if (!$hostVisual.Content -and $script:players.Count -eq 2 -and $script:ui["Character$other"].Content) {
+            $actor.JoinBeside($script:actors[$other],$script:previewCamera.Orbit,($slot -eq 'P2'))
+        }
+        $hostVisual.Content = $actor.Model
+    }
+    $hasCharacter = $script:ui.CharacterP1.Content -or $script:ui.CharacterP2.Content
+    $script:ui.ConnectedPreview.Visibility = if ($hasCharacter) { 'Visible' } else { 'Collapsed' }
+    if (!$hasCharacter) { Set-WukongFullscreen $false }
+    $script:ui.EnterFullscreen.IsEnabled = $hasCharacter
+    Update-VersusMode
+}
+
+function Reset-PreviewActor([string]$slot) {
+    if (!$script:rigs[$slot]) { return }
+    $script:ui["Character$slot"].Content = $null
+    $script:actors[$slot] = [WukongScene]::new($script:rigs[$slot])
+    $script:actors[$slot].Step(0,$script:previewCamera.Orbit,$null)
+}
+
+function Select-Character([string]$slot,[string]$path) {
+    $rig = Read-CharacterRig $path
+    $script:rigs[$slot] = $rig
+    if ($script:actors[$slot]) {
+        $script:actors[$slot].SelectRig($rig)
+    } else {
+        Reset-PreviewActor $slot
+        if ($script:players[$slot]) { $script:actors[$slot].ApplyReport($script:players[$slot].Values,$false) }
+    }
+    $script:characterPaths[$slot] = $path
+    $name = Get-CharacterName $path
+    $shortName = ($name -replace ' \(.*\)$','')
+    $script:ui["${slot}Fighter"].Text = "$slot   $shortName"
+    foreach ($picker in $script:modelPickers[$slot]) {
+        $picker.Content = "$slot · $shortName ▾"
+        $picker.ToolTip = "Choose $slot model · $name"
+    }
+    Update-PreviewRoster
 }
 
 function Show-CharacterPicker($button) {
@@ -466,11 +529,11 @@ function Show-CharacterPicker($button) {
         $item = [Windows.Controls.MenuItem]::new()
         $name = Get-CharacterName $file.Name
         $item.Header = if ($names[$name] -gt 1) { "$name — $($file.BaseName.Replace('_','__'))" } else { $name }
-        $item.Tag = $file.FullName
-        $item.IsChecked = $file.FullName -eq $script:characterPath
+        $item.Tag = @{ Slot = $button.Tag; Path = $file.FullName }
+        $item.IsChecked = $file.FullName -eq $script:characterPaths[$button.Tag]
         $item.Add_Click({
             param($sender,$eventArgs)
-            try { [void](Select-Character $sender.Tag) }
+            try { Select-Character $sender.Tag.Slot $sender.Tag.Path }
             catch { [void][Windows.MessageBox]::Show($window,$_.Exception.Message,'Could not load character','OK','Warning') }
         })
         [void]$menu.Items.Add($item)
@@ -487,22 +550,29 @@ function Show-CharacterPicker($button) {
 function Initialize-Wukong {
     try {
         $references = @([Windows.Media.Media3D.Model3D].Assembly.Location,
-                        [Windows.DependencyObject].Assembly.Location)
+                        [Windows.DependencyObject].Assembly.Location,'System.Xaml.dll')
         Add-Type -Path (Join-Path $PSScriptRoot 'WukongMesh.cs') -ReferencedAssemblies $references
-        $script:ui.WukongFloor.Content = [WukongScene]::Floor()
-        $files = Get-CharacterFiles | Sort-Object { $_.Name -ne 'Sun_Wukong_Rigged.glb' }, Name
-        foreach ($file in $files) {
-            try { [void](Select-Character $file.FullName); return }
-            catch { Add-Activity ($file.Name + ': ' + $_.Exception.Message) 'warning' }
+        $arenaDirectory = Join-Path $script:assetDirectory 'flower-fruit-mountain'
+        $script:ui.WukongFloor.Content = [MountainArena]::LoadGround((Join-Path $arenaDirectory 'arena-ground.jpg'))
+        $panorama = [MountainArena]::CreatePanorama((Join-Path $arenaDirectory 'clouded-panorama.jpg'))
+        $script:ui.ArenaView.Background = $panorama
+        $script:previewCamera = [PreviewCamera]::new($script:ui.WukongCamera,$panorama)
+        $files = @(Get-CharacterFiles)
+        foreach ($slot in 'P1','P2') {
+            $preferred = if ($slot -eq 'P1') { 'Sun_Wukong_Rigged.glb' } else { 'Zhu_Bajie_Rigged.glb' }
+            foreach ($file in ($files | Sort-Object { $_.Name -ne $preferred }, Name)) {
+                try { Select-Character $slot $file.FullName; break }
+                catch { Add-Activity ($file.Name + ': ' + $_.Exception.Message) 'warning' }
+            }
         }
-        $script:ui.CharacterName.Text = 'Character'
-        $script:ui.WukongHint.Text = 'Add a compatible GLB to server/assets, then choose a model.'
+        if (!$script:actors.Count) { $script:ui.WukongHint.Text = 'Add a compatible GLB to server/assets, then choose a model.' }
     } catch {
         $script:ui.WukongHint.Text = 'Model preview unavailable.'
         Add-Activity $_.Exception.Message 'warning'
     }
 }
 
+$script:pointerAxes = @{}
 $script:phoneStick = @{ Left = @(0,0); Right = @(0,0) }
 
 function Show-Stick([string]$side, [int]$x, [int]$y) {
@@ -510,14 +580,7 @@ function Show-Stick([string]$side, [int]$x, [int]$y) {
     [Windows.Controls.Canvas]::SetLeft($dot, 48 + 38 * ($x / 32768.0))
     [Windows.Controls.Canvas]::SetTop($dot, 48 - 38 * ($y / 32768.0))
     $script:ui[$side + 'Values'].Text = "$x  $y"
-    if (!$script:scene) { return }
-    if ($side -eq 'Left') {
-        $script:scene.MoveX = $x / 32768.0
-        $script:scene.MoveY = $y / 32768.0
-    } else {
-        $script:scene.LookX = $x / 32768.0
-        $script:scene.LookY = $y / 32768.0
-    }
+
 }
 
 function Set-PhoneStick([string]$side, [int]$x, [int]$y) {
@@ -530,12 +593,12 @@ function Move-PointerStick($pad, $eventArgs) {
     $x = $point.X - $pad.ActualWidth / 2
     $y = $pad.ActualHeight / 2 - $point.Y
     $radius = [Math]::Max(38.0, [Math]::Sqrt($x*$x + $y*$y))
-    Show-Stick $pad.Tag ([int](32767 * $x / $radius)) ([int](32767 * $y / $radius))
+    $axes = @([int](32767 * $x / $radius),[int](32767 * $y / $radius))
+    $script:pointerAxes[$pad.Tag] = $axes
+    Show-Stick $pad.Tag $axes[0] $axes[1]
 }
 
 function Reset-Input {
-    $script:spinTriggerDown = $false
-    $script:phoneFlags = 0
     Set-PhoneStick Left 0 0
     Set-PhoneStick Right 0 0
     foreach ($name in $script:chipDefs.Keys) { Set-Chip $name $false }
@@ -547,20 +610,6 @@ function Reset-Input {
 }
 
 function Set-Input([int]$flags, [int]$lt, [int]$rt, [int]$lx, [int]$ly, [int]$rx, [int]$ry) {
-    if ($rt -ge 140 -and !$script:spinTriggerDown) {
-        $script:spinTriggerDown = $true
-        if ($script:modelVisible -and $script:scene) { $script:scene.Spin() }
-    } elseif ($rt -le 80) {
-        $script:spinTriggerDown = $false
-    }
-    $pressed = $flags -band (-bnot $script:phoneFlags)
-    $script:phoneFlags = $flags
-    if ($script:modelVisible -and $script:scene) {
-        if ($pressed -band 0x1000) { $script:scene.Jump() }
-        if ($pressed -band 0x2000) { $script:scene.Dodge() }
-        if ($pressed -band 0x8000) { $script:scene.Slam() }
-        if ($pressed -band 0x4000) { $script:scene.Attack() }
-    }
     Set-PhoneStick Left $lx $ly
     Set-PhoneStick Right $rx $ry
     foreach ($name in $script:chipDefs.Keys) {
@@ -722,7 +771,9 @@ function Update-PlayerCards {
 }
 
 function Clear-Players {
+    foreach ($slot in @($script:players.Keys)) { Reset-PreviewActor $slot }
     $script:players.Clear()
+    Update-PreviewRoster
     $script:selectedPlayer = 'P1'
     Update-PlayerCards
 }
@@ -737,9 +788,6 @@ function Update-Players([bool]$refreshInput = $true) {
     if ($entry) {
         if ($refreshInput) {
             $values = $entry.Values
-            # Restoring a held input to the inspector is not a new button press.
-            $script:phoneFlags = $values[0]
-            $script:spinTriggerDown = $values[2] -ge 140
             Set-Input @values
         }
         if ($entry.Stalled) { Set-Live "$script:selectedPlayer idle" '#F5C56B' }
@@ -768,6 +816,7 @@ function Handle-ReceiverLine([string]$line) {
             if (!$script:players[$slot].Stalled) {
                 $script:playerCards[$slot].Content = Get-InputSummary $values
             }
+            if ($script:actors[$slot]) { $script:actors[$slot].ApplyReport($values,$script:modelVisible) }
             if ($slot -eq $script:selectedPlayer) { Set-Input @values }
         }
         return
@@ -802,13 +851,17 @@ function Handle-ReceiverLine([string]$line) {
             }
             'DISCONNECTED' {
                 $script:players.Remove($slot)
-                if ($slot -eq $script:selectedPlayer -and $script:players.Count) {
+                Reset-PreviewActor $slot
+                if (!$script:players.Count) {
+                    $script:selectedPlayer = 'P1'
+                } elseif ($slot -eq $script:selectedPlayer) {
                     $script:selectedPlayer = @($script:players.Keys)[0]
                 }
             }
             'STALLED' { if ($script:players[$slot]) { $script:players[$slot].Stalled = $true } }
             'RESUMED' { if ($script:players[$slot]) { $script:players[$slot].Stalled = $false } }
         }
+        Update-PreviewRoster
         Update-Players ($slot -eq $script:selectedPlayer -or $previousSelection -ne $script:selectedPlayer)
     } elseif ($message -match '^\[FULL\]') {
         $level = 'warning'
@@ -970,6 +1023,7 @@ foreach ($pad in $script:ui.LeftStick,$script:ui.RightStick) {
     })
     $pad.Add_LostMouseCapture({
         param($sender, $e)
+        $script:pointerAxes.Remove($sender.Tag)
         $axes = $script:phoneStick[$sender.Tag]
         Show-Stick $sender.Tag $axes[0] $axes[1]
     })
@@ -977,8 +1031,11 @@ foreach ($pad in $script:ui.LeftStick,$script:ui.RightStick) {
 function Initialize-PreviewControls {
     Initialize-Wukong
     if (!('WukongScene' -as [type])) { return }
-    $script:ui.ChooseModel.Add_Click({ param($sender,$e) Show-CharacterPicker $sender })
-    $script:ui.FullscreenChooseModel.Add_Click({ param($sender,$e) Show-CharacterPicker $sender })
+    foreach ($slot in 'P1','P2') {
+        foreach ($picker in $script:modelPickers[$slot]) {
+            $picker.Add_Click({ param($sender,$e) Show-CharacterPicker $sender })
+        }
+    }
     $script:ui.EnterFullscreen.Add_Click({ Set-WukongFullscreen $true })
     $script:ui.ExitFullscreen.Add_Click({ Set-WukongFullscreen $false })
     $script:ui.FullscreenHost.Add_SizeChanged({
@@ -989,29 +1046,29 @@ function Initialize-PreviewControls {
             $script:ui.WukongCamera.FieldOfView = 360/[Math]::PI * [Math]::Atan(0.292 * $aspect)
         }
     })
-    $script:ui.JumpButton.Add_Click({ if ($script:scene) { $script:scene.Jump() } })
-    $script:ui.DodgeButton.Add_Click({ if ($script:scene) { $script:scene.Dodge() } })
-    $script:ui.SpinButton.Add_Click({ if ($script:scene) { $script:scene.Spin() } })
-    $script:ui.SlamButton.Add_Click({ if ($script:scene) { $script:scene.Slam() } })
-    $script:ui.FightButton.Add_Click({ if ($script:scene) { $script:scene.Attack() } })
-    $script:ui.ResetCamera.Add_Click({ if ($script:scene) { $script:scene.ResetCamera() } })
+    $script:ui.JumpButton.Add_Click({ if ($script:actors[$script:selectedPlayer]) { $script:actors[$script:selectedPlayer].Jump() } })
+    $script:ui.DodgeButton.Add_Click({ if ($script:actors[$script:selectedPlayer]) { $script:actors[$script:selectedPlayer].Dodge() } })
+    $script:ui.SpinButton.Add_Click({ if ($script:actors[$script:selectedPlayer]) { $script:actors[$script:selectedPlayer].Spin() } })
+    $script:ui.SlamButton.Add_Click({ if ($script:actors[$script:selectedPlayer]) { $script:actors[$script:selectedPlayer].Slam() } })
+    $script:ui.FightButton.Add_Click({ if ($script:actors[$script:selectedPlayer]) { $script:actors[$script:selectedPlayer].Attack() } })
+    $script:ui.ResetCamera.Add_Click({ if ($script:previewCamera) { $script:previewCamera.Reset() } })
     $window.Add_PreviewKeyDown({
         param($sender,$e)
-        if (!$script:modelVisible) { return }
+        if (!$script:modelVisible -or !$script:ui.EnterFullscreen.IsEnabled) { return }
         $fullscreen = $script:ui.FullscreenOverlay.Visibility -eq 'Visible'
         if ($e.Key -eq 'F11' -or ($fullscreen -and $e.Key -eq 'Escape')) {
             if (!$e.IsRepeat) { Set-WukongFullscreen (!$fullscreen) }
             $e.Handled = $true
             return
         }
-        if ($script:scene -and $e.Key -in 'I','J','K','L','U') {
+        if ($script:actors[$script:selectedPlayer] -and $e.Key -in 'I','J','K','L','U') {
             if (!$e.IsRepeat) {
                 switch ($e.Key) {
-                    'U' { $script:scene.Spin() }
-                    'I' { $script:scene.Slam() }
-                    'J' { $script:scene.Jump() }
-                    'K' { $script:scene.Attack() }
-                    'L' { $script:scene.Dodge() }
+                    'U' { $script:actors[$script:selectedPlayer].Spin() }
+                    'I' { $script:actors[$script:selectedPlayer].Slam() }
+                    'J' { $script:actors[$script:selectedPlayer].Jump() }
+                    'K' { $script:actors[$script:selectedPlayer].Attack() }
+                    'L' { $script:actors[$script:selectedPlayer].Dodge() }
                 }
             }
             $e.Handled = $true
@@ -1023,10 +1080,45 @@ function Initialize-PreviewControls {
     $script:frameTimer.Add_Tick({
         $dt = $script:frameClock.Elapsed.TotalSeconds
         $script:frameClock.Restart()
-        if ($script:scene -and $window.WindowState -ne 'Minimized') {
-            $script:scene.Running = $script:ui.RunToggle.IsChecked -or ($script:phoneFlags -band 0x0200)
-            $script:scene.Step($dt)
+        if ($window.WindowState -eq 'Minimized' -or !$script:players.Count -or !$script:previewCamera) { return }
+        $dt = [Math]::Min(0.08,$dt)
+        $turn = $script:phoneStick.Right
+        if ($script:pointerAxes.Right) { $turn = $script:pointerAxes.Right }
+        $script:previewCamera.Turn($dt,$turn[0]/32768.0,$turn[1]/32768.0)
+        foreach ($slot in 'P1','P2') {
+            if (!$script:ui["Character$slot"].Content) { continue }
+            $actor = $script:actors[$slot]
+            $values = $script:neutral
+            if ($script:players[$slot]) { $values = $script:players[$slot].Values }
+            $actor.MoveX = $values[3]/32768.0
+            $actor.MoveY = $values[4]/32768.0
+            $selected = $slot -eq $script:selectedPlayer
+            if ($selected -and $script:pointerAxes.Left) {
+                $actor.MoveX = $script:pointerAxes.Left[0]/32768.0
+                $actor.MoveY = $script:pointerAxes.Left[1]/32768.0
+            }
+            $actor.Running = ($values[0] -band 0x0200) -or ($selected -and $script:ui.RunToggle.IsChecked)
+            $otherSlot = if ($slot -eq 'P1') { 'P2' } else { 'P1' }
+            $other = if ($script:ui["Character$otherSlot"].Content) { $script:actors[$otherSlot] }
+            $actor.Step($dt,$script:previewCamera.Orbit,$other)
         }
+        $first = $script:actors.P1
+        $second = $null
+        if ($script:ui.CharacterP2.Content) {
+            if ($script:ui.CharacterP1.Content) { $second = $script:actors.P2 } else { $first = $script:actors.P2 }
+        }
+        if ($script:versus) {
+            [WukongScene]::ResolveHits($first,$second)
+            Update-FighterHealth 'P1'
+            Update-FighterHealth 'P2'
+            $knockedOut = $first.Health -eq 0 -or $second.Health -eq 0
+            $script:ui.KnockoutText.Visibility = if ($knockedOut) { 'Visible' } else { 'Collapsed' }
+            if ($knockedOut) {
+                $script:ui.KnockoutText.Text = if ($first.Health -eq $second.Health) { 'DOUBLE K.O.' } else { 'K.O.' }
+            }
+        }
+        $view = $script:ui.WukongPreview
+        $script:previewCamera.Frame($dt,$view.ActualWidth/[Math]::Max(1,$view.ActualHeight),$first,$second)
     })
 }
 

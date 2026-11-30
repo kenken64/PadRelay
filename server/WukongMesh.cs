@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Windows;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 
 // The bundled asset has translation-only bind joints and packed float vertices.
@@ -35,6 +37,7 @@ public sealed class WukongRig
     Quaternion weaponAlignment;
     public Vector3D SpinDirection { get { return new Vector3D(leftHanded ? 0.86 : -0.86,0.03,0.52); } }
     public Point3D StaffTip { get; private set; }
+    public Point3D WeaponGrip { get { return bones[weaponJoint].Pose.Transform(Grip); } }
     public readonly Model3DGroup Model = new Model3DGroup();
 
     public void AddBone(string name, int parent, double x, double y, double z) {
@@ -486,11 +489,17 @@ public sealed class WukongRig
 public sealed class WukongScene
 {
     WukongRig rig;
-    readonly PerspectiveCamera camera;
-    readonly TranslateTransform3D location;
-    readonly AxisAngleRotation3D facing;
-    readonly AxisAngleRotation3D flip;
-    double phase, stride, orbit=38, pitch=12, jumpTime=1, attackTime=1, cameraX, cameraZ;
+    readonly TranslateTransform3D location = new TranslateTransform3D();
+    readonly TranslateTransform3D shadowPosition = new TranslateTransform3D();
+    readonly AxisAngleRotation3D facing = new AxisAngleRotation3D(new Vector3D(0,1,0),0);
+    readonly AxisAngleRotation3D flip = new AxisAngleRotation3D(new Vector3D(1,0,0),0);
+    readonly AxisAngleRotation3D recoil = new AxisAngleRotation3D(new Vector3D(1,0,0),0);
+    readonly Model3DGroup body = new Model3DGroup();
+    public readonly Model3DGroup Model = new Model3DGroup();
+    double phase, stride, orbit=38, jumpTime=1, attackTime=1;
+    const double JumpDuration=0.78;
+    bool backflip;
+    Vector jumpTravel;
     const double DodgeDuration = 0.43;
     double dodgeTime = DodgeDuration, dodgeX, dodgeZ, dodgeSide;
     double attackDuration = 0.74;
@@ -510,15 +519,107 @@ public sealed class WukongScene
     public readonly Model3DGroup Impact = new Model3DGroup();
     readonly GeometryModel3D shockwave;
     bool queuedAttack, posed;
-    public double MoveX, MoveY, LookX, LookY;
+    public double MoveX, MoveY;
     public bool Running;
-    public WukongScene(WukongRig rig, PerspectiveCamera camera, TranslateTransform3D location, AxisAngleRotation3D facing, AxisAngleRotation3D flip) {
+    int buttons;
+    bool spinHeld;
+    bool versus, rightPlayer, hitThisAttack, sampledWeapon;
+    Point3D lastTip;
+    double respawnTime, protectionTime, hitReaction;
+    public int Health { get; private set; }
+    public int RespawnSeconds { get { return (int)Math.Ceiling(respawnTime); } }
+    public bool Protected { get { return protectionTime>0; } }
+
+    public void SetVersus(bool enabled,bool onRight) {
+        if (versus==enabled) return;
+        versus=enabled; rightPlayer=onRight;
+        ResetFighter();
+    }
+    void ResetFighter() {
+        Health=100;
+        respawnTime=protectionTime=hitReaction=recoil.Angle=0;
+        attackTime=attackDuration; jumpTime=1; dodgeTime=DodgeDuration;
+        stride=actionFraming=0; queuedAttack=impactPending=sampledWeapon=false;
+        location.OffsetY=flip.Angle=0;
+        Impact.Children.Clear(); trailTips.Clear(); trailModel.Geometry=null;
+        posed=false;
+    }
+    static double DistanceToSegment(Point3D point,Point3D a,Point3D b) {
+        Vector3D line=b-a;
+        double t=line.LengthSquared<1e-9 ? 0 : Clamp(Vector3D.DotProduct(point-a,line)/line.LengthSquared,0,1);
+        return (point-(a+line*t)).LengthSquared;
+    }
+    int StrikeDamage(WukongScene defender) {
+        if (!versus || Health==0 || defender.Health==0 || defender.Protected || hitThisAttack ||
+            (defender.dodgeTime>0.06 && defender.dodgeTime<0.32)) return 0;
+        double beat=attackTime/attackDuration;
+        if (variation==3) {
+            if (Impact.Children.Count==0 || impactAge>=0.55 || defender.location.OffsetY>0.8) return 0;
+            var center=new Point(impactPosition.OffsetX,impactPosition.OffsetZ);
+            if ((defender.GroundPosition-center).Length>impactScale.ScaleX+BodyRadius) return 0;
+            return 28;
+        }
+        if (beat<0.24 || beat>0.78) return 0;
+        Point3D grip=body.Transform.Transform(rig.WeaponGrip);
+        Point3D tip=body.Transform.Transform(rig.StaffTip);
+        // Test the posed shaft and the tip's path since the last frame against the torso and head.
+        for (int i=0;i<3;i++) {
+            var center=new Point3D(defender.location.OffsetX,defender.location.OffsetY+0.85+i*0.88,defender.location.OffsetZ);
+            if (DistanceToSegment(center,grip,tip)<BodyRadius*BodyRadius ||
+                (sampledWeapon && DistanceToSegment(center,lastTip,tip)<BodyRadius*BodyRadius))
+                return variation==SpinVariation ? 22 : 16;
+        }
+        return 0;
+    }
+    void TakeHit(int damage) {
+        Health=Math.Max(0,Health-damage);
+        hitReaction=0.2;
+        if (Health==0) {
+            respawnTime=3;
+            queuedAttack=impactPending=false;
+            Impact.Children.Clear(); trailModel.Geometry=null;
+        }
+    }
+    public static void ResolveHits(WukongScene first,WukongScene second) {
+        // Evaluate both strikes before applying either so a simultaneous knockout is possible.
+        int a=first.StrikeDamage(second), b=second.StrikeDamage(first);
+        if (a>0) { first.hitThisAttack=true; second.TakeHit(a); }
+        if (b>0) { second.hitThisAttack=true; first.TakeHit(b); }
+    }
+    public void ApplyReport(int[] values, bool animate) {
+        MoveX=values[3]/32768.0; MoveY=values[4]/32768.0;
+        int pressed=values[0] & ~buttons;
+        buttons=values[0];
+        bool spin=values[2]>=140 || (spinHeld && values[2]>80);
+        if (animate) {
+            if (spin && !spinHeld) Spin();
+            if ((pressed & 0x1000)!=0) Jump();
+            if ((pressed & 0x2000)!=0) Dodge();
+            if ((pressed & 0x8000)!=0) Slam();
+            if ((pressed & 0x4000)!=0) Attack();
+        }
+        spinHeld=spin;
+    }
+    public WukongScene(WukongRig rig) {
+        this.rig=rig;
+        Health=100;
+        var pose=new Transform3DGroup();
+        pose.Children.Add(new RotateTransform3D(flip,0,1.65,0));
+        pose.Children.Add(new RotateTransform3D(recoil,0,1.5,0));
+        pose.Children.Add(new RotateTransform3D(facing));
+        pose.Children.Add(location);
+        body.Transform=pose;
+        body.Children.Add(rig.Model);
+        Model.Children.Add(body);
+        Model.Children.Add(new GeometryModel3D {
+            Geometry=MountainArena.Shadow.Geometry, Material=MountainArena.Shadow.Material, Transform=shadowPosition
+        });
+        Model.Children.Add(Impact);
+        Model.Children.Add(SpinTrail);
         var trailMaterial=new EmissiveMaterial(new SolidColorBrush(Color.FromArgb(158,255,206,102)));
         trailMaterial.Freeze();
         trailModel.Material=trailModel.BackMaterial=trailMaterial;
         SpinTrail.Children.Add(trailModel);
-        this.flip=flip;
-        this.rig=rig; this.camera=camera; this.location=location; this.facing=facing;
         var mesh = new MeshGeometry3D();
         for (int i=0; i<64; i++) {
             double angle = 2*Math.PI*i/64;
@@ -547,15 +648,67 @@ public sealed class WukongScene
     }
     public void SelectRig(WukongRig replacement) {
         rig = replacement;
+        body.Children[0]=rig.Model;
         posed = false;
-        Step(0);
+        if (Health>0) Step(0,orbit);
+        sampledWeapon=false;
+    }
+    public void JoinBeside(WukongScene partner, double cameraOrbit, bool onRight) {
+        double angle=cameraOrbit*Math.PI/180;
+        var side=new Vector(Math.Cos(angle),-Math.Sin(angle))*(onRight ? 3.8 : -3.8);
+        var perpendicular=new Vector(-side.Y,side.X);
+        foreach (Vector offset in new[]{side,-side,perpendicular,-perpendicular}) {
+            Point spawn=partner.GroundPosition+offset;
+            if (Math.Abs(spawn.X)>ArenaLimit || Math.Abs(spawn.Y)>ArenaLimit) continue;
+            SetGroundPosition(spawn);
+            break;
+        }
+    }
+    const double ArenaLimit=14;
+    // Ground-plane body circles, independent of animated weapons and effects.
+    const double BodyRadius=1.25;
+    Point GroundPosition { get { return new Point(location.OffsetX,location.OffsetZ); } }
+    void SetGroundPosition(Point position) {
+        shadowPosition.OffsetX=location.OffsetX=position.X;
+        shadowPosition.OffsetZ=location.OffsetZ=position.Y;
+    }
+
+    void MoveOnGround(double dx,double dz,WukongScene other) {
+        Point start=GroundPosition;
+        var end=new Point(Clamp(start.X+dx,-ArenaLimit,ArenaLimit),Clamp(start.Y+dz,-ArenaLimit,ArenaLimit));
+        Vector motion=end-start;
+        if (other!=null && motion.LengthSquared>0) {
+            Vector delta=start-other.GroundPosition;
+            double approach=Vector.Multiply(delta,motion);
+            double gap=Math.Max(0,delta.LengthSquared-4*BodyRadius*BodyRadius);
+            double discriminant=approach*approach-motion.LengthSquared*gap;
+            if (approach<0 && discriminant>0) {
+                // Sweep to first contact, then keep only motion along the contact tangent.
+                double hit=gap/(-approach+Math.Sqrt(discriminant));
+                if (hit<1) {
+                    Point contact=start+motion*hit;
+                    Vector normal=contact-other.GroundPosition;
+                    normal.Normalize();
+                    Vector slide=motion*(1-hit);
+                    slide-=normal*Vector.Multiply(slide,normal);
+                    double fraction=Math.Min(RoomAlong(contact.X,slide.X),RoomAlong(contact.Y,slide.Y));
+                    end=contact+slide*fraction;
+                }
+            }
+        }
+        SetGroundPosition(end);
+    }
+    static double RoomAlong(double start,double delta) {
+        if (delta==0) return 1;
+        return Clamp(((delta>0 ? ArenaLimit : -ArenaLimit)-start)/delta,0,1);
     }
     public void Spin() {
-        if (attackTime<attackDuration || jumpTime<0.78 || dodgeTime<DodgeDuration) return;
+        if (Health==0 || attackTime<attackDuration || jumpTime<JumpDuration || dodgeTime<DodgeDuration) return;
         spinHeading=facing.Angle;
         variation=SpinVariation;
         attackDuration=0.98;
         attackTime=0;
+        hitThisAttack=false;
         queuedAttack=false;
     }
 
@@ -584,19 +737,34 @@ public sealed class WukongScene
         trailModel.Geometry=mesh;
     }
 
-    public void Jump() { if(jumpTime>=0.78 && dodgeTime>=DodgeDuration && !((variation==3 || variation==SpinVariation) && attackTime<attackDuration)) jumpTime=0; }
+    public void Jump() {
+        if (Health==0 || jumpTime<JumpDuration || dodgeTime<DodgeDuration ||
+            ((variation==3 || variation==SpinVariation) && attackTime<attackDuration)) return;
+        double x=MoveX, y=MoveY;
+        if (Math.Max(Math.Abs(x),Math.Abs(y))<0.35) {
+            x=((buttons & 8)!=0 ? 1 : 0)-((buttons & 4)!=0 ? 1 : 0);
+            y=((buttons & 1)!=0 ? 1 : 0)-((buttons & 2)!=0 ? 1 : 0);
+        }
+        double angle=orbit*Math.PI/180, yaw=facing.Angle*Math.PI/180;
+        jumpTravel=new Vector(Math.Cos(angle)*x-Math.Sin(angle)*y,-Math.Sin(angle)*x-Math.Cos(angle)*y);
+        double forward=Vector.Multiply(jumpTravel,new Vector(Math.Sin(yaw),Math.Cos(yaw)));
+        backflip=(y<=-0.35 && -y>=Math.Abs(x)) || (versus && forward<=-0.35);
+        if (backflip) jumpTravel.Normalize();
+        jumpTime=0;
+    }
     public void Attack() {
-        if (dodgeTime < DodgeDuration) return;
+        if (Health==0 || dodgeTime < DodgeDuration) return;
         if (attackTime >= attackDuration) StartAttack(false);
         else if (variation != 3 && variation != SpinVariation && attackTime >= 0.22*attackDuration) queuedAttack = true;
     }
     public void Slam() {
-        if (attackTime < attackDuration || dodgeTime < DodgeDuration) return;
+        if (Health==0 || attackTime < attackDuration || dodgeTime < DodgeDuration) return;
         variation=3;
         // An airborne slam reaches contact only after landing.
-        attackDuration=Math.Max(1.08, (0.78-jumpTime)/SlamContact);
+        attackDuration=Math.Max(1.08, (JumpDuration-jumpTime)/SlamContact);
         attackTime=0;
         impactPending=true;
+        hitThisAttack=false;
         queuedAttack=false;
     }
 
@@ -620,13 +788,14 @@ public sealed class WukongScene
         if (t>=1) Impact.Children.Clear();
     }
     void StartAttack(bool followUp) {
-        variation = jumpTime < 0.78 ? 2 : (followUp && variation == 0 ? 1 : 0);
+        hitThisAttack=false;
+        variation = jumpTime < JumpDuration ? 2 : (followUp && variation == 0 ? 1 : 0);
         attackDuration = variation == 1 ? 0.66 : 0.74;
         attackTime = 0;
         queuedAttack = false;
     }
     public void Dodge() {
-        if (jumpTime < 0.78 || dodgeTime < DodgeDuration || attackTime < attackDuration) return;
+        if (Health==0 || jumpTime < JumpDuration || dodgeTime < DodgeDuration || attackTime < attackDuration) return;
         double angle = orbit*Math.PI/180;
         double length = Math.Sqrt(MoveX*MoveX + MoveY*MoveY);
         if (length > 0.12) {
@@ -645,12 +814,27 @@ public sealed class WukongScene
         double u = Math.Min(1, time/DodgeDuration);
         return u*u*(3-2*u);
     }
-    public void ResetCamera() { orbit=38; pitch=12; }
     static double Clamp(double v,double lo,double hi) {return Math.Max(lo,Math.Min(hi,v));}
-    public void Step(double elapsed) {
+    public void Step(double elapsed, double cameraOrbit, WukongScene other=null) {
         double dt=Clamp(elapsed,0,0.08);
-        orbit+=Math.Abs(LookX)>0.12 ? LookX*130*dt : 0;
-        pitch=Clamp(pitch+(Math.Abs(LookY)>0.12 ? LookY*75*dt : 0),-2,55);
+        orbit=cameraOrbit;
+        if (Health==0) {
+            respawnTime=Math.Max(0,respawnTime-dt);
+            recoil.Angle=0;
+            flip.Angle=-85*Math.Min(1,(3-respawnTime)*3);
+            location.OffsetY-=body.Bounds.Y*Math.Min(1,dt*16);
+            if (respawnTime>0 || other==null) return;
+            ResetFighter();
+            JoinBeside(other,orbit,rightPlayer);
+            protectionTime=1;
+        }
+        protectionTime=Math.Max(0,protectionTime-dt);
+        hitReaction=Math.Max(0,hitReaction-dt);
+        recoil.Angle=-12*Math.Sin(Math.PI*hitReaction/0.2);
+        if (versus) {
+            sampledWeapon=posed;
+            lastTip=body.Transform.Transform(rig.StaffTip);
+        }
         double angle=orbit*Math.PI/180, sin=Math.Sin(angle), cos=Math.Cos(angle);
         double magnitude=Math.Sqrt(MoveX*MoveX+MoveY*MoveY);
         double input=Clamp((magnitude-0.12)/0.88,0,1);
@@ -661,30 +845,37 @@ public sealed class WukongScene
             double before = DodgeProgress(dodgeTime);
             dodgeTime += dt;
             double travel = 1.65*(DodgeProgress(dodgeTime)-before);
-            location.OffsetX = Clamp(location.OffsetX + dodgeX*travel,-14,14);
-            location.OffsetZ = Clamp(location.OffsetZ + dodgeZ*travel,-14,14);
+            MoveOnGround(dodgeX*travel,dodgeZ*travel,other);
             input = 0;
-        } else if (attackTime < attackDuration && jumpTime >= 0.78) {
+        } else if (attackTime < attackDuration && jumpTime >= JumpDuration) {
             double progress = attackTime/attackDuration;
             input *= 1 - 0.8*Math.Sin(Math.PI*progress);
         }
         double speed=(Running ? 5.7 : 2.7)*input;
-        bool animate=stride>0 || input>0 || jumpTime<0.78 || attackTime<attackDuration || dodging || !posed;
+        bool animate=stride>0 || input>0 || jumpTime<JumpDuration || attackTime<attackDuration || dodging || !posed;
         stride+=Clamp(input-stride,-dt*9,dt*9);
-        if(input>0) {
+        if (backflip && jumpTime<JumpDuration) {
+            // Commit to the takeoff direction, including when the stick is released mid-flip.
+            double travel=2.7*Math.Min(dt,JumpDuration-jumpTime);
+            MoveOnGround(jumpTravel.X*travel,jumpTravel.Y*travel,other);
+        } else if(input>0) {
             double dx=(cos*MoveX-sin*MoveY)/magnitude, dz=(-sin*MoveX-cos*MoveY)/magnitude;
-            location.OffsetX=Clamp(location.OffsetX+dx*speed*dt,-14,14);
-            location.OffsetZ=Clamp(location.OffsetZ+dz*speed*dt,-14,14);
+            MoveOnGround(dx*speed*dt,dz*speed*dt,other);
             double desired=Math.Atan2(dx,dz)*180/Math.PI;
-            facing.Angle+=Math.IEEERemainder(desired-facing.Angle,360)*Math.Min(1,dt*14);
+            if (!versus) facing.Angle+=Math.IEEERemainder(desired-facing.Angle,360)*Math.Min(1,dt*14);
+        }
+        if (versus && other!=null && !spinActive) {
+            Vector towards=other.GroundPosition-GroundPosition;
+            double desired=Math.Atan2(towards.X,towards.Y)*180/Math.PI;
+            facing.Angle+=Math.IEEERemainder(desired-facing.Angle,360)*Math.Min(1,dt*18);
         }
         phase+=dt*(Running ? 12 : 8)*stride;
         jumpTime+=dt; attackTime+=dt;
         if (queuedAttack && attackTime >= attackDuration) StartAttack(true);
-        double t=Math.Min(1,jumpTime/0.78), airborne=4*t*(1-t);
+        double t=Math.Min(1,jumpTime/JumpDuration), airborne=4*t*(1-t);
         // Turn about the hips in character space. Leave time to extend the legs before landing.
         double turn=Clamp((t-0.06)/0.86,0,1);
-        flip.Angle = turn>=1 ? 0 : 360*turn*turn*(3-2*turn);
+        flip.Angle = turn>=1 ? 0 : (backflip ? -360 : 360)*turn*turn*(3-2*turn);
         double tuck=airborne*(1+0.48*Math.Sin(Math.PI*turn));
         location.OffsetY=1.55*airborne+0.09*Math.Abs(Math.Cos(phase))*stride;
         if(animate) {
@@ -703,29 +894,218 @@ public sealed class WukongScene
             facing.Angle=beat>=1 ? spinHeading : spinHeading+rotation-windup;
             UpdateSpinTrail(beat);
         }
-        double heading = (spinActive ? spinHeading : facing.Angle)*Math.PI/180;
-        cameraX+=(location.OffsetX+Math.Sin(heading)*actionFraming*0.9-cameraX)*Math.Min(1,dt*5);
-        cameraZ+=(location.OffsetZ+Math.Cos(heading)*actionFraming*0.9-cameraZ)*Math.Min(1,dt*5);
-        double elevation=pitch*Math.PI/180;
-        Point3D target=new Point3D(cameraX,1.95+0.5*airborne,cameraZ);
-        Vector3D offset=new Vector3D(sin*Math.Cos(elevation),Math.Sin(elevation),cos*Math.Cos(elevation))*(8.8+2.2*actionFraming);
-        camera.Position=target+offset; camera.LookDirection=-offset;
     }
 
-    public static GeometryModel3D Floor() {
-        var mesh=new MeshGeometry3D();
-        for(int i=-20;i<=20;i++) {
-            AddStrip(mesh,i,-20,i+0.025,20);
-            AddStrip(mesh,-20,i,20,i+0.025);
+    public Point3D CameraFocus {
+        get {
+            double heading=facing.Angle*Math.PI/180;
+            return new Point3D(location.OffsetX+Math.Sin(heading)*actionFraming*0.9,
+                1.95+location.OffsetY*0.32,location.OffsetZ+Math.Cos(heading)*actionFraming*0.9);
         }
-        var material=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(58,91,87)));
-        var floor=new GeometryModel3D(mesh,material){BackMaterial=material};
-        floor.Freeze();return floor;
     }
-    static void AddStrip(MeshGeometry3D mesh,double x,double z,double endX,double endZ) {
-        int n=mesh.Positions.Count;
-        mesh.Positions.Add(new Point3D(x,-0.025,z));mesh.Positions.Add(new Point3D(x,-0.025,endZ));
-        mesh.Positions.Add(new Point3D(endX,-0.025,endZ));mesh.Positions.Add(new Point3D(endX,-0.025,z));
-        foreach(int i in new[]{0,1,2,0,2,3}) mesh.TriangleIndices.Add(n+i);
+    public double CameraDistance { get { return 8.8+2.2*actionFraming; } }
+    public Rect3D Bounds { get { return body.Bounds; } }
+
+}
+
+public static class MountainArena {
+    public static readonly GeometryModel3D Shadow=CreateShadow();
+    static GeometryModel3D CreateShadow() {
+        var mesh=new MeshGeometry3D();
+        for (int z=0;z<2;z++) for (int x=0;x<2;x++) {
+            mesh.Positions.Add(new Point3D((x-0.5)*2.35,-0.012,(z-0.5)*1.65));
+            mesh.TextureCoordinates.Add(new Point(x,z));
+        }
+        AddQuad(mesh,0,2);
+        var shade=new RadialGradientBrush(Color.FromArgb(112,53,39,24), Color.FromArgb(0,53,39,24));
+        var shadow=new GeometryModel3D(mesh,new DiffuseMaterial(shade));
+        shadow.Freeze();
+        return shadow;
+    }
+    static BitmapSource LoadBitmap(string path) {
+        var image=new BitmapImage();
+        image.BeginInit();
+        image.CacheOption=BitmapCacheOption.OnLoad;
+        image.UriSource=new Uri(path,UriKind.Absolute);
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+    public static ImageBrush CreatePanorama(string path) {
+        var image=new FormatConvertedBitmap(LoadBitmap(path),PixelFormats.Bgr32,null,0);
+        int w=image.PixelWidth,h=image.PixelHeight;
+        int overlap=Math.Max(2,w/14), period=w-overlap, stride=period*2*4;
+        var source=new byte[w*h*4];
+        var atlas=new byte[stride*h];
+        image.CopyPixels(source,w*4,0);
+        // Keep two identical periods in a single bitmap so the camera always samples one continuous rectangle.
+        for (int y=0;y<h;y++) {
+            int src=y*w*4, dst=y*stride;
+            Buffer.BlockCopy(source,src,atlas,dst,period*4);
+            for (int x=0;x<overlap;x++) {
+                double t=(double)x/(overlap-1);
+                t=t*t*(3-2*t);
+                for (int c=0;c<3;c++) {
+                    byte end=source[src+(period+x)*4+c],start=source[src+x*4+c];
+                    atlas[dst+x*4+c]=(byte)Math.Round(end+(start-end)*t);
+                }
+            }
+            Buffer.BlockCopy(atlas,dst,atlas,dst+period*4,period*4);
+        }
+        var result=BitmapSource.Create(period*2,h,96,96,PixelFormats.Bgr32,null,atlas,stride);
+        result.Freeze();
+        return new ImageBrush(result){Stretch=Stretch.Fill,ViewboxUnits=BrushMappingMode.RelativeToBoundingBox};
+    }
+
+    static void AddQuad(MeshGeometry3D mesh,int i,int stride) {
+        mesh.TriangleIndices.Add(i); mesh.TriangleIndices.Add(i+stride); mesh.TriangleIndices.Add(i+1);
+        mesh.TriangleIndices.Add(i+1); mesh.TriangleIndices.Add(i+stride); mesh.TriangleIndices.Add(i+stride+1);
+    }
+
+    // The four playable tiles use 640 pixels each; the four rim tiles on either side use 192.
+    // Their mirrored artwork is already joined in the atlas, so filtering can cross each edge.
+    static double GroundCoordinate(int vertex) {
+        int playableTiles=Math.Max(0,Math.Min(4,vertex-4));
+        return ((vertex-playableTiles)*192+playableTiles*640)/4096.0;
+    }
+
+    static GeometryModel3D CreateGrass(BitmapSource terrain) {
+        // Sample the playable part of the atlas once to place tufts on the painted grass.
+        int start=(int)Math.Round(GroundCoordinate(4)*terrain.PixelWidth);
+        int end=(int)Math.Round(GroundCoordinate(8)*terrain.PixelWidth);
+        var clearing=new CroppedBitmap(terrain,new Int32Rect(start,start,end-start,end-start));
+        const int maskSize=256;
+        double scale=(double)maskSize/clearing.PixelWidth;
+        var reduced=new TransformedBitmap(clearing,new ScaleTransform(scale,scale));
+        var mask=new FormatConvertedBitmap(reduced,PixelFormats.Bgr32,null,0);
+        var pixels=new byte[maskSize*maskSize*4];
+        mask.CopyPixels(pixels,maskSize*4,0);
+
+        var mesh=new MeshGeometry3D();
+        var random=new Random(4701);
+        const double halfWidth=24, spacing=0.32;
+        for (double z=-halfWidth;z<halfWidth-spacing;z+=spacing) {
+            for (double x=-halfWidth;x<halfWidth-spacing;x+=spacing) {
+                double cx=x+random.NextDouble()*spacing, cz=z+random.NextDouble()*spacing;
+                int col=(int)((cx+halfWidth)*maskSize/(2*halfWidth));
+                int row=(int)((cz+halfWidth)*maskSize/(2*halfWidth));
+                int pixel=(row*maskSize+col)*4;
+                int redMinusGreen=pixels[pixel+2]-pixels[pixel+1];
+                double density=Math.Min(1,(25-redMinusGreen)/20.0);
+                if (random.NextDouble()>=density) continue;
+
+                double height=0.08+0.10*random.NextDouble();
+                double rotation=random.NextDouble()*2*Math.PI;
+                for (int blade=0;blade<5;blade++) {
+                    double angle=rotation+(blade+0.4*random.NextDouble())*2*Math.PI/5;
+                    double dx=Math.Cos(angle), dz=Math.Sin(angle);
+                    double spread=0.06*random.NextDouble(), width=0.014+0.009*random.NextDouble();
+                    double bx=cx+spread*dx, bz=cz+spread*dz;
+                    double h=height*(0.65+0.55*random.NextDouble());
+                    mesh.Positions.Add(new Point3D(bx-width*dz,-0.027,bz+width*dx));
+                    mesh.Positions.Add(new Point3D(bx+width*dz,-0.027,bz-width*dx));
+                    mesh.Positions.Add(new Point3D(bx+0.55*h*dx,h-0.025,bz+0.55*h*dz));
+                    mesh.TextureCoordinates.Add(new Point(0,1));
+                    mesh.TextureCoordinates.Add(new Point(1,1));
+                    mesh.TextureCoordinates.Add(new Point(0.5,random.NextDouble()*0.35));
+                }
+            }
+        }
+        var brush=new LinearGradientBrush(Color.FromRgb(181,180,99),Color.FromRgb(107,110,54),90);
+        var material=new DiffuseMaterial(brush);
+        return new GeometryModel3D(mesh,material){BackMaterial=material};
+    }
+
+    public static Model3DGroup LoadGround(string terrainPath) {
+        var texture=LoadBitmap(terrainPath);
+        const int tiles=12;
+        const double tileSize=12;
+        var ground=new MeshGeometry3D();
+        for (int z=0;z<=tiles;z++) {
+            for (int x=0;x<=tiles;x++) {
+                double px=(x-tiles/2)*tileSize, pz=(z-tiles/2)*tileSize;
+                double rim=Math.Max(0,Math.Max(Math.Abs(px),Math.Abs(pz))-24);
+                double slope=0.016+0.007*Math.Sin(px*0.23)*Math.Cos(pz*0.19);
+                ground.Positions.Add(new Point3D(px,-0.025-rim*rim*slope,pz));
+                ground.TextureCoordinates.Add(new Point(GroundCoordinate(x),GroundCoordinate(z)));
+                if (x<tiles && z<tiles) AddQuad(ground,z*(tiles+1)+x,tiles+1);
+            }
+        }
+        var model=new Model3DGroup();
+        model.Children.Add(new GeometryModel3D(ground,new DiffuseMaterial(new ImageBrush(texture))));
+        model.Children.Add(CreateGrass(texture));
+        model.Freeze();
+        return model;
+    }
+}
+
+public sealed class PreviewCamera {
+    readonly PerspectiveCamera camera;
+    public double Orbit { get; private set; }
+    double pitch, centerX, centerZ, pairDistance;
+    readonly ImageBrush panorama;
+    public PreviewCamera(PerspectiveCamera camera,ImageBrush panorama) {
+        this.camera=camera; this.panorama=panorama;
+        Reset();
+    }
+    void FrameSky(double aspect) {
+        const double panoramaDegrees=120;
+        double width=camera.FieldOfView/panoramaDegrees;
+        double periodAspect=panorama.ImageSource.Width/(2*panorama.ImageSource.Height);
+        double height=Math.Min(1,width*periodAspect/Math.Max(0.1,aspect));
+        double left=0.5-(Orbit-38)/panoramaDegrees-width/2;
+        left-=Math.Floor(left);
+        double top=0.46+pitch*periodAspect/panoramaDegrees-height/2;
+        var crop=new Rect(left/2,Math.Max(0,Math.Min(1-height,top)),width/2,height);
+        if (crop!=panorama.Viewbox) panorama.Viewbox=crop;
+    }
+    public void Reset() { Orbit=38; pitch=12; }
+    public void Turn(double dt, double x, double y) {
+        if (Math.Abs(x)>0.12) Orbit+=x*130*dt;
+        if (Math.Abs(y)>0.12) pitch=Math.Max(-2,Math.Min(55,pitch+y*75*dt));
+    }
+    static double FitCharacter(Rect3D bounds, Point3D center, Vector3D right, Vector3D up,
+                               Vector3D back, double tanX, double tanY) {
+        if (bounds.IsEmpty) return 0;
+        double distance=0;
+        for (int i=0;i<8;i++) {
+            var corner=new Point3D(bounds.X+((i&1)==0 ? 0 : bounds.SizeX),
+                                   bounds.Y+((i&2)==0 ? 0 : bounds.SizeY),
+                                   bounds.Z+((i&4)==0 ? 0 : bounds.SizeZ));
+            Vector3D v=corner-center;
+            double width=Math.Abs(Vector3D.DotProduct(v,right))/tanX;
+            double height=Math.Abs(Vector3D.DotProduct(v,up))/tanY;
+            distance=Math.Max(distance,Vector3D.DotProduct(v,back)+1.08*Math.Max(width,height));
+        }
+        return distance;
+    }
+    public void Frame(double dt, double aspect, WukongScene first, WukongScene second) {
+        if (first==null) return;
+        FrameSky(aspect);
+        Point3D target=first.CameraFocus;
+        double distance=first.CameraDistance;
+        double azimuth=Orbit*Math.PI/180, elevation=pitch*Math.PI/180;
+        var right=new Vector3D(Math.Cos(azimuth),0,-Math.Sin(azimuth));
+        var back=new Vector3D(Math.Sin(azimuth)*Math.Cos(elevation),Math.Sin(elevation),Math.Cos(azimuth)*Math.Cos(elevation));
+        if (second!=null) {
+            Vector3D half=(second.CameraFocus-target)*0.5;
+            target+=half;
+            double tanX=Math.Tan(camera.FieldOfView*Math.PI/360);
+            double tanY=tanX/Math.Max(0.1,aspect);
+            Vector3D up=Vector3D.CrossProduct(back,right);
+            distance=Math.Max(Math.Max(distance,second.CameraDistance),
+                Math.Max(FitCharacter(first.Bounds,target,right,up,back,tanX,tanY),
+                         FitCharacter(second.Bounds,target,right,up,back,tanX,tanY)));
+            pairDistance=Math.Max(distance,pairDistance+(distance-pairDistance)*Math.Min(1,dt*3));
+            distance=pairDistance;
+            centerX=target.X; centerZ=target.Z;
+        } else {
+            pairDistance=0;
+            centerX+=(target.X-centerX)*Math.Min(1,dt*5);
+            centerZ+=(target.Z-centerZ)*Math.Min(1,dt*5);
+        }
+        target.X=centerX; target.Z=centerZ;
+        camera.Position=target+back*distance;
+        camera.LookDirection=-back*distance;
     }
 }

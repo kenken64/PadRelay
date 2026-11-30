@@ -49,7 +49,13 @@ For an automated OS-level check, stop the receiver and run `python server/test_w
 
 Use the eye icon in the dashboard header to hide or show the 3D model. The receiver remembers your choice.
 
-Open **Choose model** in the dashboard or click the character name in fullscreen. The receiver scans [server/assets](server/assets) each time you open the menu. You can try the controls before pairing by dragging the on-screen sticks and clicking the action buttons.
+The Windows arena is set on Flower-Fruit Mountain (Huaguo Shan, 花果山). Short 3D grass blades grow in patches across the sandy clearing. Peach trees, mountain peaks, and the Water Curtain Cave waterfall surround the fighters. Orbit with the right stick to see the scenery in the dashboard or fullscreen.
+
+Use the **P1** and **P2** model pickers in the dashboard or fullscreen to choose a character for each player, even before pairing. Both players can choose the same model. The receiver scans [server/assets](server/assets) each time you open a picker and keeps each slot’s choice when a phone reconnects during the session.
+
+Each character appears when its phone connects and disappears when it disconnects. The second character spawns beside the first. Walking, running, and dodging respect both characters’ body collisions. The camera frames both players, and the selected player’s right stick controls the shared view. Select a player card to direct the dashboard controls to that character. When the last player leaves, the preview closes and the model pickers stay available.
+
+**Fullscreen versus mode.** Connect both phones and open **Fullscreen** (F11) to fight. Each fighter starts with 100 HP and turns toward the opponent. Use **X** to strike, **RT** to spin, **Y** to slam, **B** to dodge, and **A** to jump. Strikes and spins deal damage when the animated weapon reaches the opponent. A slam can hit a grounded opponent with its expanding shockwave. At zero HP the fighter is knocked down, then respawns after three seconds with full health and one second of protection. Changing models keeps the current health. Leaving fullscreen or disconnecting a player ends the bout.
 
 | Character | Weapon and attack |
 | --- | --- |
@@ -64,7 +70,7 @@ Open **Choose model** in the dashboard or click the character name in fullscreen
 | --- | --- | --- |
 | Walk / run | Left stick / hold **RB** while moving | Drag the left stick / toggle **Run** |
 | Orbit and tilt the camera | Right stick | Drag the right stick. **Reset camera** restores the default view. |
-| Jump with a forward somersault | **A** | **Jump** or **J** |
+| Jump / backflip | **A** to somersault. Hold **down + A** on the left stick or D-pad to backflip. In versus mode, holding **away from the opponent + A** also backflips. | **Jump** or **J** uses the selected player’s current direction |
 | Attack | **X** | **Fight** or **K**. Tap again during a swing to chain a follow-up, or attack during a jump. |
 | Slam with a ground shockwave | **Y** | **Slam** or **I** |
 | Dodge | **B** | **Dodge** or **L**. Use the left stick to choose a direction, or center it to backstep. |

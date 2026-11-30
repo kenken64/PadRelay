@@ -155,6 +155,21 @@
             </Setter>
         </Style>
 
+        <Style x:Key="FighterHealth" TargetType="ProgressBar">
+            <Setter Property="Height" Value="16"/>
+            <Setter Property="Maximum" Value="100"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Border Background="#492A36" CornerRadius="3" BorderBrush="#55FFFFFF" BorderThickness="1" Padding="2">
+                            <Grid x:Name="PART_Track">
+                                <Border x:Name="PART_Indicator" HorizontalAlignment="Left" CornerRadius="1" Background="{TemplateBinding Foreground}"/>
+                            </Grid>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="PlayerCard" TargetType="RadioButton">
             <Setter Property="IsEnabled" Value="False"/>
             <Setter Property="Tag" Value="Open slot"/>
@@ -359,61 +374,50 @@
                     <Border x:Name="CharacterCard" Style="{StaticResource Card}" Margin="0,0,0,18">
                         <StackPanel>
                             <DockPanel>
-                                <Button x:Name="EnterFullscreen" DockPanel.Dock="Right" Content="Fullscreen"
+                                <Button x:Name="EnterFullscreen" IsEnabled="False" DockPanel.Dock="Right" Content="Fullscreen"
                                         Style="{StaticResource SecondaryButton}" ToolTip="Fullscreen (F11)"/>
-                                <TextBlock x:Name="CharacterName" Text="Character" Style="{StaticResource PanelTitle}"
+                                <TextBlock x:Name="CharacterName" Text="Characters" Style="{StaticResource PanelTitle}"
                                            VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,0"/>
                             </DockPanel>
-                            <Button x:Name="ChooseModel" Content="Choose model ▾" Style="{StaticResource SecondaryButton}"
-                                    HorizontalAlignment="Left" Margin="0,6,0,0"/>
-                            <Border x:Name="PreviewHost" Height="206" Margin="0,6">
-                            <Viewport3D x:Name="WukongPreview" ClipToBounds="True">
-                                <Viewport3D.Camera>
-                                    <PerspectiveCamera x:Name="WukongCamera" Position="0,4,8" LookDirection="0,-2,-8" UpDirection="0,1,0" FieldOfView="49"/>
-                                </Viewport3D.Camera>
-                                <ModelVisual3D>
-                                    <ModelVisual3D.Content>
-                                        <Model3DGroup>
-                                            <AmbientLight Color="#999999"/>
-                                            <DirectionalLight Color="#FFF2D6" Direction="-1,-1,-2"/>
-                                        </Model3DGroup>
-                                    </ModelVisual3D.Content>
-                                </ModelVisual3D>
-                                <ModelVisual3D x:Name="WukongFloor"/>
-                                <ModelVisual3D x:Name="WukongImpact"/>
-                                <ModelVisual3D x:Name="SpinTrail"/>
-                                <ModelVisual3D x:Name="Wukong">
-                                    <ModelVisual3D.Transform>
-                                        <Transform3DGroup>
-                                            <RotateTransform3D CenterY="1.65">
-                                                <RotateTransform3D.Rotation>
-                                                    <AxisAngleRotation3D x:Name="WukongFlip" Axis="1,0,0"/>
-                                                </RotateTransform3D.Rotation>
-                                            </RotateTransform3D>
-                                            <RotateTransform3D>
-                                                <RotateTransform3D.Rotation>
-                                                    <AxisAngleRotation3D x:Name="WukongYaw" Axis="0,1,0"/>
-                                                </RotateTransform3D.Rotation>
-                                            </RotateTransform3D>
-                                            <TranslateTransform3D x:Name="WukongMove"/>
-                                        </Transform3DGroup>
-                                    </ModelVisual3D.Transform>
-                                </ModelVisual3D>
-                            </Viewport3D>
-                            </Border>
-                            <UniformGrid Columns="2">
-                                <Button x:Name="JumpButton" Content="A · Jump" Style="{StaticResource SecondaryButton}"/>
-                                <Button x:Name="FightButton" Content="X · Fight" Style="{StaticResource SecondaryButton}"/>
-                                <Button x:Name="SlamButton" Content="Y · Slam" ToolTip="Draw staff and slam (I)" Style="{StaticResource SecondaryButton}"/>
-                                <Button x:Name="DodgeButton" Content="B · Dodge" Style="{StaticResource SecondaryButton}"/>
-                                <Button x:Name="SpinButton" Content="RT · Spin" ToolTip="360° swing (U)" Style="{StaticResource SecondaryButton}"/>
-                                <CheckBox x:Name="RunToggle" Content="RB · Run" VerticalAlignment="Center"
-                                          HorizontalAlignment="Center" Foreground="{StaticResource TextPrimary}"/>
-                            </UniformGrid>
-                            <TextBlock x:Name="WukongHint" Text="Left stick to walk · Right stick to orbit"
-                                       Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,6,0,0"/>
-                            <Button x:Name="ResetCamera" Content="Reset camera" Style="{StaticResource SecondaryButton}"
-                                    HorizontalAlignment="Left" Margin="0,6,0,0"/>
+                            <WrapPanel Margin="0,6,0,0">
+                                <Button x:Name="ChooseModel" Tag="P1" Content="P1 ▾" Style="{StaticResource SecondaryButton}" FontSize="12" Padding="9,0" Margin="0,0,4,0"/>
+                                <Button x:Name="ChooseModelP2" Tag="P2" Content="P2 ▾" Style="{StaticResource SecondaryButton}" FontSize="12" Padding="9,0"/>
+                            </WrapPanel>
+                            <StackPanel x:Name="ConnectedPreview" Visibility="Collapsed">
+                                <Border x:Name="PreviewHost" Height="206" Margin="0,6">
+                                <Grid x:Name="ArenaView" ClipToBounds="True">
+                                <Viewport3D x:Name="WukongPreview" ClipToBounds="True">
+                                    <Viewport3D.Camera>
+                                        <PerspectiveCamera x:Name="WukongCamera" Position="0,4,8" LookDirection="0,-2,-8" UpDirection="0,1,0" FieldOfView="49"/>
+                                    </Viewport3D.Camera>
+                                    <ModelVisual3D>
+                                        <ModelVisual3D.Content>
+                                            <Model3DGroup>
+                                                <AmbientLight Color="#999999"/>
+                                                <DirectionalLight Color="#FFF2D6" Direction="-1,-1,-2"/>
+                                            </Model3DGroup>
+                                        </ModelVisual3D.Content>
+                                    </ModelVisual3D>
+                                    <ModelVisual3D x:Name="WukongFloor"/>
+                                    <ModelVisual3D x:Name="CharacterP1"/>
+                                    <ModelVisual3D x:Name="CharacterP2"/>
+                                </Viewport3D>
+                                </Grid>
+                                </Border>
+                                <UniformGrid Columns="2">
+                                    <Button x:Name="JumpButton" Content="A · Jump" Style="{StaticResource SecondaryButton}"/>
+                                    <Button x:Name="FightButton" Content="X · Fight" Style="{StaticResource SecondaryButton}"/>
+                                    <Button x:Name="SlamButton" Content="Y · Slam" ToolTip="Draw staff and slam (I)" Style="{StaticResource SecondaryButton}"/>
+                                    <Button x:Name="DodgeButton" Content="B · Dodge" Style="{StaticResource SecondaryButton}"/>
+                                    <Button x:Name="SpinButton" Content="RT · Spin" ToolTip="360° swing (U)" Style="{StaticResource SecondaryButton}"/>
+                                    <CheckBox x:Name="RunToggle" Content="RB · Run" VerticalAlignment="Center"
+                                              HorizontalAlignment="Center" Foreground="{StaticResource TextPrimary}"/>
+                                </UniformGrid>
+                                <TextBlock x:Name="WukongHint" Text="Left stick to walk · Right stick to orbit"
+                                           Foreground="{StaticResource TextSecondary}" FontSize="12" Margin="0,6,0,0"/>
+                                <Button x:Name="ResetCamera" Content="Reset camera" Style="{StaticResource SecondaryButton}"
+                                        HorizontalAlignment="Left" Margin="0,6,0,0"/>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -622,10 +626,40 @@
         </Grid>
         <Grid x:Name="FullscreenOverlay" Background="#090D17" Visibility="Collapsed">
             <Border x:Name="FullscreenHost"/>
-            <Button x:Name="FullscreenChooseModel" Content="Choose model ▾" Style="{StaticResource SecondaryButton}"
-                    HorizontalAlignment="Left" VerticalAlignment="Top" Margin="18"/>
+            <Grid Margin="32,22" VerticalAlignment="Top" IsHitTestVisible="False">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border x:Name="P1Hud" Background="#DF101B28" Padding="14,8,14,12" CornerRadius="6" Visibility="Collapsed">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,5">
+                            <TextBlock x:Name="P1Vitals" DockPanel.Dock="Right" Foreground="#C1EEE8" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="P1Fighter" Foreground="White" FontSize="16" FontWeight="Bold"/>
+                        </DockPanel>
+                        <ProgressBar x:Name="P1Health" AutomationProperties.Name="Player 1 health" Style="{StaticResource FighterHealth}" Foreground="#47DECA"/>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="P2Hud" Grid.Column="2" Background="#DF101B28" Padding="14,8,14,12" CornerRadius="6" Visibility="Collapsed">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,5">
+                            <TextBlock x:Name="P2Vitals" DockPanel.Dock="Left" Foreground="#FFE0B2" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="P2Fighter" Foreground="White" FontSize="16" FontWeight="Bold" TextAlignment="Right"/>
+                        </DockPanel>
+                        <ProgressBar x:Name="P2Health" AutomationProperties.Name="Player 2 health" Style="{StaticResource FighterHealth}" Foreground="#FFB85E" FlowDirection="RightToLeft"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <TextBlock x:Name="KnockoutText" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Top"
+                       Margin="0,100,0,0" Foreground="#FFF2C7" FontSize="46" FontWeight="Black"
+                       IsHitTestVisible="False">
+                <TextBlock.Effect><DropShadowEffect Color="#141017" BlurRadius="8" ShadowDepth="3"/></TextBlock.Effect>
+            </TextBlock>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="18">
+                <Button x:Name="FullscreenChooseModel" Tag="P1" Content="P1 ▾" Style="{StaticResource SecondaryButton}" Margin="0,0,6,0"/>
+                <Button x:Name="FullscreenChooseModelP2" Tag="P2" Content="P2 ▾" Style="{StaticResource SecondaryButton}"/>
+            </StackPanel>
             <Button x:Name="ExitFullscreen" Content="Exit fullscreen (Esc)" Style="{StaticResource SecondaryButton}"
-                    HorizontalAlignment="Right" VerticalAlignment="Top" Margin="18"/>
+                    HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="18"/>
         </Grid>
     </Grid>
 </Window>
