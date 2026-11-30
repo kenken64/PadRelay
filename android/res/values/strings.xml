@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">PadRelay</string>
+    <string name="receiver_title">%1$s receiver</string>
+</resources>

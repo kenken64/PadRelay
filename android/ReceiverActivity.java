@@ -67,12 +67,13 @@ public class ReceiverActivity extends Activity {
         super.onCreate(saved);
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
             | android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        setTitle("Gamepad receiver");
+        setTitle(getString(R.string.receiver_title,getString(R.string.app_name)));
         ScrollView scroll=new ScrollView(this);
         LinearLayout root=new LinearLayout(this); root.setOrientation(1);
         int pad=Math.round(24*getResources().getDisplayMetrics().density);
         root.setPadding(pad,pad,pad,pad); scroll.addView(root);
-        TextView title=new TextView(this); title.setText("Gamepad receiver"); title.setTextSize(28); root.addView(title);
+        android.view.View heading=getLayoutInflater().inflate(R.layout.app_heading,root,false);
+        TextView title=heading.findViewById(R.id.app_title); title.setText(getTitle()); root.addView(heading);
         state=new TextView(this); state.setTextSize(18); root.addView(state);
         details=new TextView(this); details.setTextSize(20); details.setPadding(0,pad,0,pad); LinearLayout pairing=new LinearLayout(this);
         pairing.setGravity(android.view.Gravity.CENTER_VERTICAL);

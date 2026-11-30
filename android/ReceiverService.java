@@ -32,8 +32,8 @@ public class ReceiverService extends Service {
         } else notice=new Notification.Builder(this);
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,ReceiverActivity.class),
             PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        startForeground(1,notice.setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("PadRelay receiver").setContentText("Tap to view pairing details or stop receiving.")
+        startForeground(1,notice.setSmallIcon(R.drawable.ic_stat_padrelay)
+            .setContentTitle(getString(R.string.receiver_title,getString(R.string.app_name))).setContentText("Tap to view pairing details or stop receiving.")
             .setOngoing(true).setContentIntent(open).build());
         new Thread(this::runReceiver,"PadRelay receiver").start();
     }

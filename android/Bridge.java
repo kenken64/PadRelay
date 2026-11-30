@@ -192,8 +192,9 @@ public class Bridge extends Activity implements InputManager.InputDeviceListener
         screen.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout root=column(); root.setPadding(dp(12),dp(2),dp(12),dp(2)); root.setFocusableInTouchMode(true); scroll.addView(root);
         LinearLayout header=new LinearLayout(this); header.setGravity(Gravity.CENTER_VERTICAL); root.addView(header);
-        TextView title=label("PadRelay",25,white,true); title.setLetterSpacing(-0.045f);
-        header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        View heading=getLayoutInflater().inflate(R.layout.app_heading,header,false);
+        TextView title=heading.findViewById(R.id.app_title); title.setTextColor(white);
+        header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         Button receive=new Button(this,null,android.R.attr.borderlessButtonStyle);
         receive.setText("Receiver mode"); receive.setTextColor(lime); receive.setAllCaps(false);
         receive.setOnClickListener(v -> {
