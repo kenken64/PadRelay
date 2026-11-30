@@ -37,7 +37,7 @@ Use **Monitor** mode to verify pairing and live input before ViGEmBus is install
 Extract the entire Windows receiver ZIP, install ViGEmBus, and double-click **Launch-Receiver.vbs**. Open PadRelay from the taskbar and choose **Gamepad**. The ZIP includes the executable, dashboard and character assets.
 
 1. Connect each Android phone to its own physical gamepad. Put both phones on the same local network as the PC.
-2. On each phone, scan the same receiver QR code or enter the same PC address and six-digit code, then tap **Connect**. The dashboard shows **2/2 connected**. Choose **P1** or **P2** under **Live input** to inspect either phone.
+2. On each phone, scan the same receiver QR code or enter the same PC address and six-digit code, then tap **Connect**. Look for **2/2 connected**. Under **Live input**, the **Player 1** and **Player 2** cards show each phone’s address and controls as you use them. Select a card to inspect that gamepad’s sticks, triggers, and buttons in detail.
 3. Open a PC game with local multiplayer support and follow its player-join prompt. Each phone drives a separate virtual Xbox 360 controller. Games assign their own player numbers.
 4. To verify independently of a game, open `joy.cpl` and inspect each controller's properties while moving the corresponding phone's sticks. Disconnecting one phone releases its controls while the other keeps playing. An available slot accepts another phone using the current pairing code.
 

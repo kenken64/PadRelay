@@ -62,7 +62,7 @@ $names = @(
     'StatusBadge','StatusDot','StatusText','RestartButton','StartButton',
     'PairingCode','QrButton','QrPopup','PairQrImage','AddressText','CopyButton','PairingStatusDot','PairingStatus',
     'GamepadButton','MonitorButton','ModeDetail','GamepadStatusIcon','GamepadStatus',
-    'GamepadWarning','GamepadWarningText','PeerText',
+    'GamepadWarning','GamepadWarningText',
     'LeftStick','RightStick','LeftDot','LeftValues','RightDot','RightValues','LTFill','RTFill',
     'LTPercent','RTPercent','LTTrack','RTTrack',
     'DpadUp','DpadLeft','DpadDown','DpadRight','LiveDot','LiveText','Player1','Player2',
@@ -110,6 +110,9 @@ $script:chipDefs = [ordered]@{
     LB = 0x0100; RB = 0x0200; Back = 0x0020; Start = 0x0010
     Guide = 0x0400; LS = 0x0040; RS = 0x0080
 }
+$script:inputNames = [ordered]@{ Up = 0x0001; Down = 0x0002; Left = 0x0004; Right = 0x0008 }
+foreach ($name in $script:chipDefs.Keys) { $script:inputNames[$name] = $script:chipDefs[$name] }
+$script:playerCards = @{ P1 = $script:ui.Player1; P2 = $script:ui.Player2 }
 
 function Get-ReceiverExe {
     $bundled = Join-Path $PSScriptRoot 'padrelay-receiver.exe'
@@ -563,10 +566,9 @@ function Set-Input([int]$flags, [int]$lt, [int]$rt, [int]$lx, [int]$ly, [int]$rx
     foreach ($name in $script:chipDefs.Keys) {
         Set-Chip $name (($flags -band [int]$script:chipDefs[$name]) -ne 0)
     }
-    Set-Dpad 'DpadUp' (($flags -band 0x0002) -ne 0)
-    Set-Dpad 'DpadLeft' (($flags -band 0x0008) -ne 0)
-    Set-Dpad 'DpadDown' (($flags -band 0x0001) -ne 0)
-    Set-Dpad 'DpadRight' (($flags -band 0x0004) -ne 0)
+    foreach ($direction in 'Up','Down','Left','Right') {
+        Set-Dpad "Dpad$direction" (($flags -band $script:inputNames[$direction]) -ne 0)
+    }
 
     $track = $script:ui.LTTrack.ActualWidth
     if ($track -le 0) { $track = 180 }
@@ -586,7 +588,7 @@ function Update-ModeVisuals {
         $script:ui.GamepadButton.Foreground = $script:ink
         $script:ui.MonitorButton.Background = $transparent
         $script:ui.MonitorButton.Foreground = $script:textSecondary
-        $script:ui.ModeDetail.Text = 'Publishes an Xbox 360 controller through ViGEmBus.'
+        $script:ui.ModeDetail.Text = 'Supports two Xbox 360 gamepads through ViGEmBus.'
     } else {
         $script:ui.GamepadButton.Background = $transparent
         $script:ui.GamepadButton.Foreground = $script:textSecondary
@@ -693,13 +695,41 @@ function Set-PairingQr([string]$matrix) {
     $script:ui.QrButton.IsEnabled = $true
 }
 
-function Update-Players([bool]$refreshInput = $true) {
-    $count = $script:players.Count
-    $details = foreach ($slot in 'P1','P2') {
+function Get-InputSummary([int[]]$values) {
+    $parts = @(
+        foreach ($name in $script:inputNames.Keys) {
+            if ($values[0] -band $script:inputNames[$name]) { $name }
+        }
+        if ($values[1]) { 'LT {0}%' -f [Math]::Round($values[1] * 100 / 255) }
+        if ($values[2]) { 'RT {0}%' -f [Math]::Round($values[2] * 100 / 255) }
+        if ($values[3] -or $values[4]) { 'L ({0}, {1})' -f $values[3],$values[4] }
+        if ($values[5] -or $values[6]) { 'R ({0}, {1})' -f $values[5],$values[6] }
+    )
+    if ($parts.Count) { return $parts -join ' · ' }
+    return 'Neutral'
+}
+
+function Update-PlayerCards {
+    foreach ($slot in 'P1','P2') {
         $entry = $script:players[$slot]
-        if ($entry) { "$slot $($entry.Peer)" }
+        $card = $script:playerCards[$slot]
+        $card.IsEnabled = $null -ne $entry
+        $card.IsChecked = $card.IsEnabled -and $slot -eq $script:selectedPlayer
+        $card.Tag = if ($entry) { $entry.Peer } else { 'Open slot' }
+        $card.Content = if (!$entry) { 'Disconnected' } elseif ($entry.Stalled) { 'Input paused' } else { Get-InputSummary $entry.Values }
+        $card.ToolTip = if ($entry) { "Inspect $slot · $($entry.Peer)" } else { $null }
     }
-    $script:ui.PeerText.Text = if ($count) { $details -join '   |   ' } else { 'No phone connected' }
+}
+
+function Clear-Players {
+    $script:players.Clear()
+    $script:selectedPlayer = 'P1'
+    Update-PlayerCards
+}
+
+function Update-Players([bool]$refreshInput = $true) {
+    Update-PlayerCards
+    $count = $script:players.Count
     Set-Status "$count/2 connected" $(if ($count) { '#74E0C8' } else { '#38BDF8' })
     Set-PairingStatus $(if ($count -eq 2) { 'Both players connected' } else { 'Scan to join with a phone' }) '#74E0C8'
     $entry = $script:players[$script:selectedPlayer]
@@ -707,6 +737,9 @@ function Update-Players([bool]$refreshInput = $true) {
     if ($entry) {
         if ($refreshInput) {
             $values = $entry.Values
+            # Restoring a held input to the inspector is not a new button press.
+            $script:phoneFlags = $values[0]
+            $script:spinTriggerDown = $values[2] -ge 140
             Set-Input @values
         }
         if ($entry.Stalled) { Set-Live "$script:selectedPlayer idle" '#F5C56B' }
@@ -714,8 +747,16 @@ function Update-Players([bool]$refreshInput = $true) {
     } else { Set-Live "$script:selectedPlayer offline" '#66706F' }
 }
 
-$script:ui.Player1.Add_Click({ if ($script:running) { $script:selectedPlayer = 'P1'; Update-Players } })
-$script:ui.Player2.Add_Click({ if ($script:running) { $script:selectedPlayer = 'P2'; Update-Players } })
+foreach ($slot in $script:playerCards.Keys) {
+    $script:playerCards[$slot].Add_Checked({
+        param($sender, $eventArgs)
+        $slot = if ($sender -eq $script:ui.Player1) { 'P1' } else { 'P2' }
+        if ($slot -ne $script:selectedPlayer -and $script:players.ContainsKey($slot)) {
+            $script:selectedPlayer = $slot
+            Update-Players
+        }
+    })
+}
 
 function Handle-ReceiverLine([string]$line) {
     if ($line.StartsWith('[PAIR-QR] ')) { Set-PairingQr $line.Substring(10); return }
@@ -724,6 +765,9 @@ function Handle-ReceiverLine([string]$line) {
         $values = [int[]]($Matches[2] -split ' ')
         if ($values.Count -eq 7 -and $script:players.ContainsKey($slot)) {
             $script:players[$slot].Values = $values
+            if (!$script:players[$slot].Stalled) {
+                $script:playerCards[$slot].Content = Get-InputSummary $values
+            }
             if ($slot -eq $script:selectedPlayer) { Set-Input @values }
         }
         return
@@ -791,8 +835,7 @@ function Read-ReceiverLog {
         Set-PairingStatus ("Receiver exited with code " + $code) '#FF8A8A'
         Set-Live 'No phone' '#66706F'
         Add-Activity ("Receiver exited with code " + $code + ". Check the activity log above.") 'error'
-        $script:players.Clear()
-        $script:ui.PeerText.Text = 'No phone connected'
+        Clear-Players
         $script:receiver = $null
         $script:running = $false
         Update-Controls
@@ -835,11 +878,9 @@ function Start-Receiver {
     $script:logState = @{ Position = [long]0; Residual = '' }
     $script:errState = @{ Position = [long]0; Residual = '' }
     $script:pin = $null
-    $script:players.Clear()
-    $script:selectedPlayer = 'P1'
+    Clear-Players
     $script:ui.PairingCode.Text = '------'
     Clear-PairingQr
-    $script:ui.PeerText.Text = 'No phone connected'
     $script:ui.GamepadWarning.Visibility = 'Collapsed'
     Reset-Input
 
@@ -876,7 +917,7 @@ function Stop-Receiver([bool]$quiet = $false) {
     Reset-Input
     $script:ui.PairingCode.Text = '------'
     Clear-PairingQr
-    $script:ui.PeerText.Text = 'No phone connected'
+    Clear-Players
     $script:ui.GamepadWarning.Visibility = 'Collapsed'
     Set-Status 'Stopped' '#8A9A97'
     Set-PairingStatus 'Receiver is not listening' '#7F9491'

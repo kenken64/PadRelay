@@ -155,6 +155,47 @@
             </Setter>
         </Style>
 
+        <Style x:Key="PlayerCard" TargetType="RadioButton">
+            <Setter Property="IsEnabled" Value="False"/>
+            <Setter Property="Tag" Value="Open slot"/>
+            <Setter Property="AutomationProperties.HelpText">
+                <Setter.Value>
+                    <MultiBinding StringFormat="{}{0} · {1}">
+                        <Binding RelativeSource="{RelativeSource Self}" Path="Tag"/>
+                        <Binding RelativeSource="{RelativeSource Self}" Path="Content"/>
+                    </MultiBinding>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Frame" Background="#0BFFFFFF" BorderBrush="{StaticResource CardStroke}"
+                                BorderThickness="1" CornerRadius="8" Padding="10,6">
+                            <StackPanel>
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Text="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=(AutomationProperties.Name)}"
+                                               FontWeight="SemiBold" Foreground="{StaticResource TextPrimary}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="{TemplateBinding Tag}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
+                                               FontSize="11" Foreground="{StaticResource TextSecondary}"/>
+                                </DockPanel>
+                                <TextBlock Text="{TemplateBinding Content}" TextTrimming="CharacterEllipsis"
+                                           FontSize="11" Foreground="{StaticResource TextSecondary}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="#18FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Frame" Property="Background" Value="#162DD4BF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style x:Key="FieldLabel" TargetType="TextBlock">
             <Setter Property="FontSize" Value="9.5"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -392,8 +433,6 @@
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="∿" FontSize="13" Foreground="{StaticResource Accent}" Margin="0,0,8,0" VerticalAlignment="Center"/>
                                     <TextBlock Text="Live input" Style="{StaticResource PanelTitle}"/>
-                                    <Button x:Name="Player1" Content="P1" Margin="8,0,0,0" Style="{StaticResource GhostButton}" ToolTip="Inspect Player 1"/>
-                                    <Button x:Name="Player2" Content="P2" Style="{StaticResource GhostButton}" ToolTip="Inspect Player 2"/>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                     <Ellipse x:Name="LiveDot" Width="7" Height="7" Fill="#33FFFFFF" Margin="0,0,7,0"/>
@@ -401,7 +440,12 @@
                                 </StackPanel>
                             </Grid>
 
-                            <Grid Margin="0,16,0,0">
+                            <UniformGrid Columns="2" Margin="0,10,0,0">
+                                <RadioButton x:Name="Player1" AutomationProperties.Name="Player 1" Style="{StaticResource PlayerCard}" Margin="0,0,4,0"/>
+                                <RadioButton x:Name="Player2" AutomationProperties.Name="Player 2" Style="{StaticResource PlayerCard}" Margin="4,0,0,0"/>
+                            </UniformGrid>
+
+                            <Grid Margin="0,12,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
@@ -543,9 +587,6 @@
                                         </StackPanel>
                                     </Border>
 
-                                    <TextBlock x:Name="PeerText" Text="No phone connected" FontSize="10.5"
-                                               Foreground="{StaticResource TextTertiary}" TextTrimming="CharacterEllipsis"
-                                               Margin="0,5,0,0"/>
                                 </StackPanel>
                             </ScrollViewer>
                         </Border>
