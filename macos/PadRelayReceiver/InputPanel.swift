@@ -5,16 +5,25 @@ struct InputPanel: View {
 
     private let accent = Color(hex: 0x2DD4BF)
 
+    private var player: ReceiverPlayer { model.players[model.selectedSlot] }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 PanelHeader(icon: "waveform.path.ecg", title: "Live input")
+                Picker("Live input player", selection: $model.selectedSlot) {
+                    Text("P1").tag(0)
+                    Text("P2").tag(1)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 90)
                 Spacer()
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(model.isConnected ? (model.isStalled ? Color.orange : Color.green) : Color.white.opacity(0.2))
+                        .fill(player.connected ? (player.stalled ? Color.orange : Color.green) : Color.white.opacity(0.2))
                         .frame(width: 7, height: 7)
-                    Text(model.isConnected ? (model.isStalled ? "Idle" : "Streaming") : "No phone")
+                    Text(player.connected ? (player.stalled ? "Idle" : "Streaming") : "No phone")
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -23,23 +32,23 @@ struct InputPanel: View {
             HStack(alignment: .top, spacing: 24) {
                 StickView(
                     label: "Left stick",
-                    x: model.input.thumbLX,
-                    y: model.input.thumbLY,
-                    active: model.isConnected && !model.isStalled,
+                    x: player.input.thumbLX,
+                    y: player.input.thumbLY,
+                    active: player.connected && !player.stalled,
                     accent: accent
                 )
 
                 VStack(spacing: 11) {
                     TriggerBar(
                         label: "LT",
-                        value: model.input.leftTrigger,
-                        active: model.isConnected && !model.isStalled,
+                        value: player.input.leftTrigger,
+                        active: player.connected && !player.stalled,
                         accent: accent
                     )
                     TriggerBar(
                         label: "RT",
-                        value: model.input.rightTrigger,
-                        active: model.isConnected && !model.isStalled,
+                        value: player.input.rightTrigger,
+                        active: player.connected && !player.stalled,
                         accent: accent
                     )
 
@@ -49,16 +58,16 @@ struct InputPanel: View {
                             .tracking(1)
                             .foregroundStyle(.tertiary)
                         Spacer(minLength: 2)
-                        HatIndicator(flags: model.input.flags, active: model.isConnected && !model.isStalled, accent: accent)
+                        HatIndicator(flags: player.input.flags, active: player.connected && !player.stalled, accent: accent)
                     }
                 }
                 .frame(maxWidth: .infinity)
 
                 StickView(
                     label: "Right stick",
-                    x: model.input.thumbRX,
-                    y: model.input.thumbRY,
-                    active: model.isConnected && !model.isStalled,
+                    x: player.input.thumbRX,
+                    y: player.input.thumbRY,
+                    active: player.connected && !player.stalled,
                     accent: accent
                 )
             }
@@ -70,7 +79,7 @@ struct InputPanel: View {
                 spacing: 9
             ) {
                 ForEach(GamepadState.buttons, id: \.name) { button in
-                    let pressed = model.input.pressedButtons & button.mask != 0
+                    let pressed = player.input.pressedButtons & button.mask != 0
                     Text(button.name)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .frame(maxWidth: .infinity)

@@ -30,6 +30,9 @@ npm --prefix "$here/preview" run build
 resources="$app/Contents/Resources"
 mkdir -p "$resources/Preview" "$resources/Characters"
 cp "$here/preview/index.html" "$here/preview/style.css" "$build/preview/scene.js" "$resources/Preview/"
+arena="$here/../server/assets/flower-fruit-mountain"
+cp "$arena/clouded-panorama.jpg" "$resources/Preview/"
+sips -Z 2048 "$arena/arena-ground.jpg" --out "$resources/Preview/arena-ground.jpg" >/dev/null
 cp "$here/preview/node_modules/three/LICENSE" "$resources/Preview/three-LICENSE.txt"
 cp "$here/../server/assets/"*.glb "$resources/Characters/"
 

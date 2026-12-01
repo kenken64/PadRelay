@@ -6,24 +6,21 @@ import WebKit
 /// can be requested by the model picker.
 @MainActor struct CharacterPreview: NSViewRepresentable {
     let model: ReceiverModel
-    let visible: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.preferences.isElementFullscreenEnabled = true
         config.userContentController.add(context.coordinator, name: "characters")
         let view = WKWebView(frame: .zero, configuration: config)
         context.coordinator.attach(view, model: model)
-        context.coordinator.setVisible(visible)
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Preview") {
             view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
         return view
     }
 
-    func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.setVisible(visible) }
+    func updateNSView(_ view: WKWebView, context: Context) {}
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
         view.configuration.userContentController.removeScriptMessageHandler(forName: "characters")
@@ -33,29 +30,26 @@ import WebKit
     @MainActor final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         weak var view: WKWebView?
         var subscription: AnyCancellable?
-        private var current = GamepadState()
-        private var visible = true
-        func setVisible(_ value: Bool) {
-            guard value != visible else { return }
-            visible = value
-            if ready { view?.evaluateJavaScript("preview.visible(\(value))") }
-        }
+        weak var model: ReceiverModel?
         private var ready = false
         private var files: [String: URL] = [:]
 
         func attach(_ view: WKWebView, model: ReceiverModel) {
             self.view = view
             view.navigationDelegate = self
-            subscription = model.$input.removeDuplicates().sink { [weak self] state in
-                self?.current = state
-                self?.sendInput()
+            self.model = model
+            subscription = model.$players.combineLatest(model.$selectedSlot, model.$arenaExpanded).sink { [weak self] players, selected, expanded in
+                self?.send(players, selected: selected, expanded: expanded)
             }
         }
 
-        private func sendInput() {
+        private func send(_ players: [ReceiverPlayer], selected: Int, expanded: Bool) {
             guard ready else { return }
-            let s = current
-            view?.evaluateJavaScript("preview.input(\(s.thumbLX),\(s.thumbLY),\(s.thumbRX),\(s.thumbRY),\(s.flags),\(s.rightTrigger))")
+            let reports = players.map { player -> String in
+                let s = player.input
+                return "[\(player.connected),\(s.thumbLX),\(s.thumbLY),\(s.thumbRX),\(s.thumbRY),\(s.flags),\(s.rightTrigger)]"
+            }
+            view?.evaluateJavaScript("preview.update([\(reports.joined(separator: ","))], \(selected), \(expanded))")
         }
 
         private func listModels() {
@@ -79,7 +73,7 @@ import WebKit
                 }
             }
             files = result
-            view?.callAsyncJavaScript("preview.catalog(names)", arguments: ["names": result.keys.sorted()], in: nil, in: .page, completionHandler: nil)
+            view?.callAsyncJavaScript("preview.catalog(names, choices)", arguments: ["names": result.keys.sorted(), "choices": model?.characterNames ?? []], in: nil, in: .page, completionHandler: nil)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -88,17 +82,32 @@ import WebKit
             switch request["action"] {
             case "ready":
                 ready = true
-                view?.evaluateJavaScript("preview.visible(\(visible))")
+                if let ground = Bundle.main.url(forResource: "arena-ground", withExtension: "jpg", subdirectory: "Preview") {
+                    Task {
+                        let bytes = await Task.detached { (try? Data(contentsOf: ground))?.base64EncodedString() }.value
+                        if let bytes {
+                            view?.callAsyncJavaScript("preview.terrain(url)", arguments: ["url": "data:image/jpeg;base64," + bytes],
+                                                      in: nil, in: .page, completionHandler: nil)
+                        }
+                    }
+                }
                 listModels()
-                sendInput()
+                if let model { send(model.players, selected: model.selectedSlot, expanded: model.arenaExpanded) }
+            case "fullscreen":
+                if let model, let window = view?.window {
+                    if model.arenaExpanded { model.closeArena() }
+                    else { model.expandArena(in: window) }
+                }
             case "list": listModels()
             case "load":
-                guard let name = request["name"], let url = files[name] else { return }
+                guard let slot = Int(request["slot"] ?? ""), (0..<2).contains(slot),
+                      let name = request["name"], let url = files[name] else { return }
+                model?.characterNames[slot] = name
                 Task {
                     let encoded = await Task.detached(priority: .userInitiated) {
                         (try? Data(contentsOf: url))?.base64EncodedString()
                     }.value
-                    view?.callAsyncJavaScript("preview.loaded(name, bytes)", arguments: ["name": name, "bytes": encoded ?? ""], in: nil, in: .page, completionHandler: nil)
+                    view?.callAsyncJavaScript("preview.loaded(slot, name, bytes)", arguments: ["slot": slot, "name": name, "bytes": encoded ?? ""], in: nil, in: .page, completionHandler: nil)
                 }
             default: break
             }

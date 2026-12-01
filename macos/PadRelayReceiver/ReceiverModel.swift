@@ -12,7 +12,7 @@ enum ReceiverMode: String, CaseIterable, Identifiable {
         case .gamepad:
             return "Publishes PadRelay Gamepad to macOS games."
         case .monitor:
-            return "Pairs and shows input without creating a gamepad."
+            return "Pairs phones for live input and the built-in arena."
         }
     }
 }
@@ -31,29 +31,40 @@ struct ReceiverLogEntry: Identifiable {
     let message: String
 }
 
+struct ReceiverPlayer: Equatable {
+    var peer: String?
+    var input = GamepadState()
+    var stalled = false
+    var connected: Bool { peer != nil }
+}
+
 @MainActor
 final class ReceiverModel: ObservableObject {
-    @Published private(set) var selectedMode: ReceiverMode = .gamepad
+    @Published private(set) var selectedMode: ReceiverMode = VirtualGamepad.hasEntitlement ? .gamepad : .monitor
     @Published private(set) var isRunning = false
-    @Published private(set) var isConnected = false
-    @Published private(set) var isStalled = false
-    @Published private(set) var hasGamepad = false
+    @Published private(set) var players = [ReceiverPlayer(), ReceiverPlayer()]
+    @Published var selectedSlot = 0
+    @Published private(set) var arenaExpanded = false
+    private weak var arenaWindow: NSWindow?
+    private var enteredWindowFullscreen = false
+    var characterNames = ["", ""]
+    var isConnected: Bool { players.contains(where: \.connected) }
+    var isStalled: Bool { players.filter(\.connected).allSatisfy(\.stalled) }
+    var hasGamepad: Bool { !gamepads.isEmpty }
     @Published private(set) var gamepadError: String?
     @Published private(set) var pin = "------"
     @Published private(set) var localAddress = "Unavailable"
-    @Published private(set) var peer = ""
-    @Published private(set) var input = GamepadState()
     @Published private(set) var logs: [ReceiverLogEntry] = []
     @Published private(set) var lastError: String?
 
     private var server: ReceiverServer?
-    private var gamepad: VirtualGamepad?
+    private var gamepads: [Int: VirtualGamepad] = [:]
     private var didAutoStart = false
 
     var statusText: String {
         if lastError != nil, !isRunning { return "Error" }
         if !isRunning { return "Stopped" }
-        if isConnected { return isStalled ? "Controls released" : "Connected" }
+        if isConnected { return isStalled ? "Controls released" : "\(players.filter(\.connected).count)/2 connected" }
         return "Waiting for phone"
     }
 
@@ -61,16 +72,11 @@ final class ReceiverModel: ObservableObject {
         if let lastError, !isRunning { return lastError }
         if !isRunning { return "Receiver is not listening" }
         if isConnected {
-            return isStalled ? "No input for a moment; controls released" : "Streaming input from \(peer)"
+            return players.enumerated().compactMap { slot, player in
+                player.peer.map { "P\(slot + 1) · \($0)" }
+            }.joined(separator: "\n")
         }
         return "Listening on TCP \(ReceiverServer.port)"
-    }
-
-    var statusColorName: String {
-        if lastError != nil, !isRunning { return "red" }
-        if !isRunning { return "secondary" }
-        if isConnected { return isStalled ? "orange" : "green" }
-        return "blue"
     }
 
     func startIfNeeded() {
@@ -83,32 +89,19 @@ final class ReceiverModel: ObservableObject {
         guard !isRunning else { return }
         lastError = nil
         gamepadError = nil
-        hasGamepad = false
-        isConnected = false
-        isStalled = false
-        peer = ""
-        input = .init()
+        players = [ReceiverPlayer(), ReceiverPlayer()]
+        selectedSlot = 0
         pin = String(format: "%06d", Int.random(in: 0..<1_000_000))
         localAddress = LocalNetwork.primaryIPv4Address() ?? "Unavailable"
 
         if selectedMode == .gamepad {
-            do {
-                gamepad = try VirtualGamepad()
-                hasGamepad = true
-                log("Virtual gamepad created.", .success)
-            } catch {
-                gamepadError = error.localizedDescription
-                hasGamepad = false
-                selectedMode = .monitor
-                log(error.localizedDescription, .warning)
-                log("Falling back to Monitor mode.", .warning)
-            }
+            createGamepad(for: 0)
         } else {
             log("Starting in Monitor mode; no gamepad will be published.", .info)
         }
 
         let server = ReceiverServer(pin: pin)
-        server.delegate = self
+        server.onEvent = { [weak self] event in self?.receive(event) }
         self.server = server
         isRunning = true
         log("Starting receiver on TCP \(ReceiverServer.port)...", .info)
@@ -117,15 +110,13 @@ final class ReceiverModel: ObservableObject {
 
     func stop() {
         guard isRunning else { return }
-        server?.delegate = nil
+        closeArena()
+        server?.onEvent = nil
         server?.stop()
         server = nil
         isRunning = false
-        isConnected = false
-        isStalled = false
-        peer = ""
-        input = .init()
-        resetGamepad()
+        players = [ReceiverPlayer(), ReceiverPlayer()]
+        releaseGamepads()
         log("Receiver stopped.", .info)
     }
 
@@ -146,6 +137,32 @@ final class ReceiverModel: ObservableObject {
         if isRunning { restart() }
     }
 
+    func expandArena(in window: NSWindow) {
+        guard isConnected, !arenaExpanded else { return }
+        arenaExpanded = true
+        arenaWindow = window
+        enteredWindowFullscreen = !window.styleMask.contains(.fullScreen)
+        if enteredWindowFullscreen { window.toggleFullScreen(nil) }
+    }
+
+    func closeArena() {
+        guard arenaExpanded else { return }
+        arenaExpanded = false
+        if enteredWindowFullscreen, let window = arenaWindow, window.styleMask.contains(.fullScreen) {
+            window.toggleFullScreen(nil)
+        }
+        arenaWindow = nil
+        enteredWindowFullscreen = false
+    }
+
+    func windowExitedFullscreen(_ window: NSWindow) {
+        if window === arenaWindow {
+            arenaExpanded = false
+            arenaWindow = nil
+            enteredWindowFullscreen = false
+        }
+    }
+
     func clearLogs() {
         logs.removeAll()
     }
@@ -157,25 +174,66 @@ final class ReceiverModel: ObservableObject {
         log("Copied \(localAddress) to the clipboard.", .info)
     }
 
-    private func resetGamepad() {
-        if let gamepad {
-            try? gamepad.update(.init())
+    private func createGamepad(for slot: Int) {
+        guard gamepads[slot] == nil else { return }
+        do {
+            gamepads[slot] = try VirtualGamepad(slot: slot)
+            log("P\(slot + 1) virtual gamepad created.", .success)
+        } catch {
+            fallBackToMonitor(error)
         }
-        gamepad = nil
-        hasGamepad = false
     }
 
-    private func apply(_ state: GamepadState) {
-        input = state
-        guard let gamepad else { return }
-        do {
-            try gamepad.update(state)
-        } catch {
-            gamepadError = error.localizedDescription
-            self.gamepad = nil
-            hasGamepad = false
-            log(error.localizedDescription, .error)
-            log("Continuing in Monitor mode.", .warning)
+    private func releaseGamepads() {
+        for device in gamepads.values { try? device.update(.init()) }
+        gamepads.removeAll()
+    }
+
+    private func fallBackToMonitor(_ error: Error) {
+        releaseGamepads()
+        gamepadError = error.localizedDescription
+        selectedMode = .monitor
+        log(error.localizedDescription, .warning)
+        log("Continuing in Monitor mode.", .warning)
+    }
+
+    private func apply(_ state: GamepadState, to slot: Int) {
+        if players[slot].input != state { players[slot].input = state }
+        do { try gamepads[slot]?.update(state) }
+        catch { fallBackToMonitor(error) }
+    }
+
+    private func receive(_ event: ReceiverEvent) {
+        switch event {
+        case .listening:
+            log("Pairing code \(pin).", .success)
+        case .failed(let message):
+            stop()
+            lastError = message
+            log(message, .error)
+        case .connected(let slot, let peer):
+            if !isConnected { selectedSlot = slot }
+            players[slot] = ReceiverPlayer(peer: peer)
+            if selectedMode == .gamepad { createGamepad(for: slot) }
+            log("P\(slot + 1) connected from \(peer).", .success)
+        case .disconnected(let slot, let reason, let paired):
+            if paired {
+                apply(.init(), to: slot)
+                gamepads[slot] = nil
+                players[slot] = ReceiverPlayer()
+                if !isConnected { closeArena() }
+                if selectedSlot == slot { selectedSlot = players.firstIndex(where: \.connected) ?? 0 }
+            }
+            log(paired ? "P\(slot + 1) disconnected: \(reason)" : "Pairing failed: \(reason)", .warning)
+        case .stalled(let slot):
+            players[slot].stalled = true
+            apply(.init(), to: slot)
+            log("P\(slot + 1) controls released; waiting for input.", .warning)
+        case .report(let slot, let state):
+            if players[slot].stalled { players[slot].stalled = false }
+            apply(state, to: slot)
+        case .log(let message):
+            log(message)
         }
     }
 
@@ -183,97 +241,6 @@ final class ReceiverModel: ObservableObject {
         logs.append(ReceiverLogEntry(date: Date(), level: level, message: message))
         if logs.count > 400 {
             logs.removeFirst(logs.count - 400)
-        }
-    }
-}
-
-extension ReceiverModel: ReceiverServerDelegate {
-    nonisolated func receiverServerDidStart(_ server: ReceiverServer) {
-        Task { @MainActor in
-            self.isRunning = true
-            self.log("Pairing code \(self.pin).", .success)
-        }
-    }
-
-    nonisolated func receiverServer(_ server: ReceiverServer, didFail message: String) {
-        Task { @MainActor in
-            self.lastError = message
-            self.isRunning = false
-            self.isConnected = false
-            self.isStalled = false
-            self.peer = ""
-            self.resetGamepad()
-            self.log(message, .error)
-            if self.server === server {
-                self.server = nil
-            }
-        }
-    }
-
-    nonisolated func receiverServer(_ server: ReceiverServer, didConnect peer: String) {
-        Task { @MainActor in
-            self.isConnected = true
-            self.isStalled = false
-            self.peer = peer
-            self.input = .init()
-            self.log("Phone connected from \(peer).", .success)
-        }
-    }
-
-    nonisolated func receiverServer(
-        _ server: ReceiverServer,
-        didDisconnect peer: String,
-        reason: String,
-        wasPaired: Bool
-    ) {
-        Task { @MainActor in
-            self.isConnected = false
-            self.isStalled = false
-            self.input = .init()
-            self.resetGamepad()
-            self.log(
-                wasPaired ? "Phone disconnected: \(reason)" : "Pairing failed: \(reason)",
-                wasPaired ? .warning : .error
-            )
-        }
-    }
-
-    nonisolated func receiverServer(_ server: ReceiverServer, didReceive state: GamepadState) {
-        Task { @MainActor in
-            if self.isStalled { self.isStalled = false }
-            self.apply(state)
-        }
-    }
-
-    nonisolated func receiverServerDidStall(_ server: ReceiverServer) {
-        Task { @MainActor in
-            self.isStalled = true
-            self.input = .init()
-            if let gamepad = self.gamepad {
-                try? gamepad.update(.init())
-            }
-        }
-    }
-
-    nonisolated func receiverServerDidResume(_ server: ReceiverServer) {
-        Task { @MainActor in
-            self.isStalled = false
-        }
-    }
-
-    nonisolated func receiverServer(_ server: ReceiverServer, log message: String) {
-        Task { @MainActor in
-            let level: ReceiverLogLevel
-            if message.localizedCaseInsensitiveContains("failed")
-                || message.localizedCaseInsensitiveContains("cannot") {
-                level = .error
-            } else if message.localizedCaseInsensitiveContains("rejected")
-                || message.localizedCaseInsensitiveContains("disconnected") {
-                level = .warning
-            } else {
-                level = .info
-            }
-            self.log(message, level)
         }
     }
 }

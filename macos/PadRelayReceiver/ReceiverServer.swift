@@ -1,15 +1,14 @@
 import Foundation
 import Network
 
-protocol ReceiverServerDelegate: AnyObject {
-    func receiverServerDidStart(_ server: ReceiverServer)
-    func receiverServer(_ server: ReceiverServer, didFail message: String)
-    func receiverServer(_ server: ReceiverServer, didConnect peer: String)
-    func receiverServer(_ server: ReceiverServer, didDisconnect peer: String, reason: String, wasPaired: Bool)
-    func receiverServer(_ server: ReceiverServer, didReceive state: GamepadState)
-    func receiverServerDidStall(_ server: ReceiverServer)
-    func receiverServerDidResume(_ server: ReceiverServer)
-    func receiverServer(_ server: ReceiverServer, log message: String)
+enum ReceiverEvent {
+    case listening
+    case failed(String)
+    case connected(Int, String)
+    case disconnected(Int, String, Bool)
+    case report(Int, GamepadState)
+    case stalled(Int)
+    case log(String)
 }
 
 /// TCP receiver for the PadRelay protocol.
@@ -19,23 +18,17 @@ protocol ReceiverServerDelegate: AnyObject {
 /// acknowledgement flag set receive a one-byte `A` response.
 final class ReceiverServer {
     static let port: UInt16 = 26760
-    private static let stallAfter: TimeInterval = 0.75
-    private static let disconnectAfter: TimeInterval = 4
-
-    weak var delegate: ReceiverServerDelegate?
     let pin: String
+    var onEvent: (@MainActor (ReceiverEvent) -> Void)?
 
     private let queue = DispatchQueue(label: "com.kishiwifi.receiver.network")
     private var listener: NWListener?
-    private var connection: NWConnection?
-    private var handshakeBuffer = Data()
-    private var reportBuffer = Data()
-    private var handshakeComplete = false
-    private var stalled = false
-    private var lastReportAt = Date()
-    private var watchdog: DispatchSourceTimer?
+    private var sessions: [Int: PhoneSession] = [:]
     private var stopped = false
-    private var peerDescription = ""
+
+    private func emit(_ event: ReceiverEvent) {
+        DispatchQueue.main.async { self.onEvent?(event) }
+    }
 
     init(pin: String) {
         self.pin = pin
@@ -48,10 +41,9 @@ final class ReceiverServer {
     }
 
     func stop() {
-        queue.async { [weak self] in
-            guard let self else { return }
+        queue.async {
             self.stopped = true
-            self.disconnectLocked(reason: "Receiver stopped")
+            for session in Array(self.sessions.values) { session.close("Receiver stopped") }
             self.listener?.cancel()
             self.listener = nil
         }
@@ -74,13 +66,9 @@ final class ReceiverServer {
                 guard let self else { return }
                 switch state {
                 case .ready:
-                    self.log("Listening on TCP \(Self.port)")
-                    DispatchQueue.main.async {
-                        guard let delegate = self.delegate else { return }
-                        delegate.receiverServerDidStart(self)
-                    }
+                    self.emit(.listening)
                 case .waiting(let error):
-                    self.log("Listener waiting: \(error.localizedDescription)")
+                    self.emit(.log("Listener waiting: \(error.localizedDescription)"))
                 case .failed(let error):
                     guard !self.stopped else { return }
                     self.listener?.cancel()
@@ -102,198 +90,122 @@ final class ReceiverServer {
         }
     }
 
-    private func acceptLocked(_ newConnection: NWConnection) {
-        guard connection == nil else {
-            log("Rejected an extra connection from \(String(describing: newConnection.endpoint)).")
-            newConnection.cancel()
+    private func fail(_ message: String) {
+        stopped = true
+        for session in Array(sessions.values) { session.close(message) }
+        emit(.failed(message))
+    }
+
+    private func acceptLocked(_ connection: NWConnection) {
+        guard !stopped, let slot = (0..<2).first(where: { sessions[$0] == nil }) else {
+            connection.cancel()
             return
         }
-        connection = newConnection
-        peerDescription = String(describing: newConnection.endpoint)
-        handshakeBuffer.removeAll()
-        reportBuffer.removeAll()
-        handshakeComplete = false
-        stalled = false
-
-        newConnection.stateUpdateHandler = { [weak self, weak newConnection] state in
-            guard let self, let newConnection, self.connection === newConnection else { return }
-            switch state {
-            case .failed(let error):
-                self.disconnectLocked(reason: error.localizedDescription)
-            case .cancelled:
-                self.disconnectLocked(reason: "Connection closed")
-            default:
-                break
-            }
+        let session = PhoneSession(connection: connection, slot: slot, pin: pin) { [weak self] event in
+            if case .disconnected = event { self?.sessions[slot] = nil }
+            self?.emit(event)
         }
-        newConnection.start(queue: queue)
-        log("Incoming connection from \(peerDescription)")
+        sessions[slot] = session
+        session.start(on: queue)
+    }
+}
 
-        queue.asyncAfter(deadline: .now() + 2) { [weak self, weak newConnection] in
-            guard let self, let newConnection, self.connection === newConnection else { return }
-            if !self.handshakeComplete {
-                self.disconnectLocked(reason: "Pairing timed out")
-            }
-        }
-        readHandshake()
+// Each phone owns its handshake, report framing, acknowledgements and timeout.
+private final class PhoneSession {
+    let connection: NWConnection
+    let slot: Int
+    let pin: String
+    let emit: (ReceiverEvent) -> Void
+    var handshakeBuffer = Data()
+    var reportBuffer = Data()
+    var paired = false
+    var closed = false
+    var stalled = false
+    var lastReport = DispatchTime.now()
+    var watchdog: DispatchSourceTimer?
+
+    init(connection: NWConnection, slot: Int, pin: String, emit: @escaping (ReceiverEvent) -> Void) {
+        self.connection = connection
+        self.slot = slot
+        self.pin = pin
+        self.emit = emit
     }
 
-    private func readHandshake() {
-        guard let connection, !handshakeComplete else { return }
-        connection.receive(
-            minimumIncompleteLength: 1,
-            maximumLength: 10 - handshakeBuffer.count
-        ) { [weak self] data, _, isComplete, error in
-            guard let self, self.connection != nil else { return }
-            if let error {
-                self.disconnectLocked(reason: error.localizedDescription)
-                return
-            }
-            if let data, !data.isEmpty {
-                self.handshakeBuffer.append(data)
-            }
-            if self.handshakeBuffer.count == 10 {
-                let expected = Data("KSH1\(self.pin)".utf8)
-                guard self.handshakeBuffer == expected else {
-                    self.disconnectLocked(reason: "Incorrect pairing code or protocol")
-                    return
-                }
-                self.completeHandshake()
-                return
-            }
-            if isComplete {
-                self.disconnectLocked(reason: "Peer closed during the pairing handshake")
-                return
-            }
-            self.readHandshake()
+    func start(on queue: DispatchQueue) {
+        connection.stateUpdateHandler = { [weak self] state in
+            if case .failed(let error) = state { self?.close(error.localizedDescription) }
+        }
+        connection.start(queue: queue)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
+        timer.setEventHandler { [weak self] in self?.checkTimeout() }
+        watchdog = timer
+        timer.resume()
+        receive()
+    }
+
+    private func checkTimeout() {
+        let silence = Double(DispatchTime.now().uptimeNanoseconds - lastReport.uptimeNanoseconds) / 1e9
+        if !paired && silence >= 2 { close("Pairing timed out") }
+        else if paired && silence >= 4 { close("No complete input report for 4 seconds") }
+        else if paired && !stalled && silence >= 0.75 {
+            stalled = true
+            emit(.stalled(slot))
         }
     }
 
-    private func completeHandshake() {
-        guard let connection else { return }
-        handshakeComplete = true
-        lastReportAt = Date()
-        connection.send(content: Data("OKR".utf8), completion: .contentProcessed { [weak self] error in
-            guard let self, let error else { return }
-            self.disconnectLocked(reason: error.localizedDescription)
-        })
-        startWatchdog()
-        DispatchQueue.main.async {
-            guard let delegate = self.delegate else { return }
-            delegate.receiverServer(self, didConnect: self.peerDescription)
-        }
-        receiveReports()
-    }
-
-    private func receiveReports() {
-        guard let connection, handshakeComplete else { return }
-        connection.receive(
-            minimumIncompleteLength: 1,
-            maximumLength: 4096
-        ) { [weak self] data, _, isComplete, error in
-            guard let self, self.connection != nil else { return }
-            if let error {
-                self.disconnectLocked(reason: error.localizedDescription)
-                return
+    private func receive() {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: paired ? 4096 : 10 - handshakeBuffer.count) {
+            [weak self] data, _, finished, error in
+            guard let self, !self.closed else { return }
+            if let error { self.close(error.localizedDescription); return }
+            if let data {
+                if self.paired { self.consume(data) }
+                else { self.handshake(data) }
             }
-            if let data, !data.isEmpty {
-                self.consumeReports(data)
-            }
-            if isComplete {
-                self.disconnectLocked(reason: "Peer closed the connection")
-                return
-            }
-            self.receiveReports()
+            if finished { self.close("Connection closed") }
+            else if !self.closed { self.receive() }
         }
     }
 
-    private func consumeReports(_ data: Data) {
+    private func handshake(_ data: Data) {
+        handshakeBuffer.append(data)
+        guard handshakeBuffer.count == 10 else { return }
+        guard handshakeBuffer == Data("KSH1\(pin)".utf8) else {
+            close("Incorrect pairing code or protocol")
+            return
+        }
+        paired = true
+        lastReport = .now()
+        send("OKR")
+        emit(.connected(slot, String(describing: connection.endpoint)))
+    }
+
+    private func consume(_ data: Data) {
         reportBuffer.append(data)
         while reportBuffer.count >= 12 {
             let bytes = Array(reportBuffer.prefix(12))
             reportBuffer.removeFirst(12)
             guard let state = GamepadState.parse(bytes) else { continue }
-            lastReportAt = Date()
-            if stalled {
-                stalled = false
-                log("Input restored")
-                DispatchQueue.main.async {
-                    self.delegate?.receiverServerDidResume(self)
-                }
-            }
-            DispatchQueue.main.async {
-                self.delegate?.receiverServer(self, didReceive: state)
-            }
-            if state.flags & GamepadState.ackRequest != 0 {
-                sendAck()
-            }
+            lastReport = .now()
+            stalled = false
+            emit(.report(slot, state))
+            if state.flags & GamepadState.ackRequest != 0 { send("A") }
         }
     }
 
-    private func sendAck() {
-        connection?.send(content: Data("A".utf8), completion: .contentProcessed { [weak self] error in
-            guard let self, let error else { return }
-            self.log("Acknowledgement failed: \(error.localizedDescription)")
+    private func send(_ text: String) {
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { [weak self] error in
+            if let error { self?.close(error.localizedDescription) }
         })
     }
 
-    private func startWatchdog() {
+    func close(_ reason: String) {
+        guard !closed else { return }
+        closed = true
         watchdog?.cancel()
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.1, repeating: 0.1)
-        timer.setEventHandler { [weak self] in
-            self?.watchdogTick()
-        }
-        watchdog = timer
-        timer.resume()
-    }
-
-    private func watchdogTick() {
-        guard connection != nil, handshakeComplete else { return }
-        let silence = Date().timeIntervalSince(lastReportAt)
-        if !stalled, silence >= Self.stallAfter {
-            stalled = true
-            log("Controls released; waiting for input")
-            DispatchQueue.main.async {
-                guard let delegate = self.delegate else { return }
-                delegate.receiverServerDidStall(self)
-            }
-        }
-        if silence >= Self.disconnectAfter {
-            disconnectLocked(reason: "No complete input report for 4 seconds")
-        }
-    }
-
-    private func disconnectLocked(reason: String) {
-        guard let connection else { return }
-        let wasPaired = handshakeComplete
-        self.connection = nil
-        handshakeComplete = false
-        stalled = false
-        handshakeBuffer.removeAll()
-        reportBuffer.removeAll()
-        watchdog?.cancel()
-        watchdog = nil
         connection.stateUpdateHandler = nil
         connection.cancel()
-        let peer = peerDescription
-        peerDescription = ""
-        DispatchQueue.main.async {
-            guard let delegate = self.delegate else { return }
-            delegate.receiverServer(self, didDisconnect: peer, reason: reason, wasPaired: wasPaired)
-        }
-    }
-
-    private func fail(_ message: String) {
-        DispatchQueue.main.async {
-            guard let delegate = self.delegate else { return }
-            delegate.receiverServer(self, didFail: message)
-        }
-    }
-
-    private func log(_ message: String) {
-        DispatchQueue.main.async {
-            self.delegate?.receiverServer(self, log: message)
-        }
+        emit(.disconnected(slot, reason, paired))
     }
 }

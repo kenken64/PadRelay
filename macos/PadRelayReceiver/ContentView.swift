@@ -7,19 +7,19 @@ struct ContentView: View {
     @AppStorage("showCharacterPreview") private var showingCharacter = true
 
     var body: some View {
-        ZStack {
-            AppBackground()
-
+        GeometryReader { bounds in
             VStack(spacing: 18) {
-                HeaderView(showingCharacter: $showingCharacter, model: model)
+                if !model.arenaExpanded {
+                    HeaderView(showingCharacter: $showingCharacter, model: model)
+                }
 
                 HStack(alignment: .top, spacing: 18) {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(spacing: 18) {
-                            PairingPanel(model: model)
-                            if showingCharacter {
-                                CharacterPreview(model: model, visible: true)
-                                    .frame(height: 360)
+                            if !model.arenaExpanded { PairingPanel(model: model) }
+                            if model.isConnected && showingCharacter {
+                                CharacterPreview(model: model)
+                                    .frame(height: model.arenaExpanded ? bounds.size.height : 360)
                                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -28,24 +28,30 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .frame(width: 360)
+                    .frame(width: model.arenaExpanded ? bounds.size.width : 360)
                     .frame(maxHeight: .infinity, alignment: .top)
 
-                    VStack(spacing: 18) {
-                        InputPanel(model: model)
+                    if !model.arenaExpanded {
+                        VStack(spacing: 18) {
+                            InputPanel(model: model)
 
-                        HStack(alignment: .top, spacing: 18) {
-                            ReceiverPanel(model: model)
-                                .frame(width: 300)
-                            ActivityPanel(model: model)
-                                .frame(maxWidth: .infinity)
+                            HStack(alignment: .top, spacing: 18) {
+                                ReceiverPanel(model: model)
+                                    .frame(width: 300)
+                                ActivityPanel(model: model)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .frame(maxHeight: .infinity, alignment: .top)
                         }
-                        .frame(maxHeight: .infinity, alignment: .top)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
             }
-            .padding(22)
+            .padding(model.arenaExpanded ? 0 : 22)
+        }
+        .background(AppBackground())
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { event in
+            if let window = event.object as? NSWindow { model.windowExitedFullscreen(window) }
         }
         .preferredColorScheme(.dark)
         .onAppear { model.startIfNeeded() }
@@ -101,6 +107,7 @@ private struct HeaderView: View {
                     .background(Circle().fill(Color.white.opacity(0.07)))
             }
             .buttonStyle(.plain)
+            .disabled(!model.isConnected)
             .accessibilityLabel(showingCharacter ? "Hide 3D model" : "Show 3D model")
             .help(showingCharacter ? "Hide 3D model" : "Show 3D model")
 
@@ -235,7 +242,7 @@ private struct PairingPanel: View {
                 .onChange(of: code) { _ in showQR = false }
             }
 
-            Text("Tap the QR icon beside the pairing code on the phone, or enter the address and code. Then tap Connect.")
+            Text("Scan the QR code or enter the address and code on each phone, then tap Connect. Pair two phones for a fullscreen bout.")
                 .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -292,7 +299,7 @@ private struct ReceiverPanel: View {
             return "PadRelay Gamepad is published to macOS."
         }
         if model.selectedMode == .monitor || model.gamepadError != nil {
-            return "Input is visible here but games receive nothing."
+            return "Other Mac games need Gamepad mode and a build signed for virtual HID."
         }
         return "PadRelay Gamepad will be published when the receiver starts."
     }

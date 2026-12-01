@@ -3,16 +3,21 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data: blob:; connect-src blob: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src blob: data:">
 <link rel="stylesheet" href="style.css">
 <title>Character preview</title>
 </head>
 <body>
 <main id="preview">
-<header><select id="models" aria-label="Choose character"></select>
+<header><label>P1 <select aria-label="Player 1 character"></select></label>
+<label>P2 <select aria-label="Player 2 character"></select></label>
 <button id="fullscreen">Fullscreen</button></header>
 <section id="stage" tabindex="0" aria-label="3D character preview">
-<canvas></canvas><output role="status"></output>
+<canvas></canvas>
+<div id="hud" hidden>
+<div>P1 <span class="vitals"></span><meter min="0" max="100" value="100" aria-label="Player 1 health"></meter></div>
+<div>P2 <span class="vitals"></span><meter min="0" max="100" value="100" aria-label="Player 2 health"></meter></div>
+</div><output role="status"></output>
 <div class="pad" id="move" aria-label="Drag to walk"><i></i><span>Move</span></div>
 <div class="pad" id="look" aria-label="Drag to orbit"><i></i><span>Look</span></div>
 </section>

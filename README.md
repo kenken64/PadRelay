@@ -133,6 +133,8 @@ open "macos/build/PadRelay.app"
 
 For a universal build on Apple Silicon, use `ARCHS=universal ./macos/build.sh`.
 
+For the built-in two-player arena, pair both phones using the same code, choose each fighter, and click **Fullscreen**. The arena also works in Monitor mode. See the [macOS arena controls](macos/README.md#two-player-arena).
+
 Enter the address shown in the app (for example `192.168.0.38`) and the pairing code on the phone, then tap **Connect**. Allow incoming connections and local-network access if macOS prompts.
 
 **Gamepad mode.** The app publishes **PadRelay Gamepad** through IOKit. This requires signing with a macOS provisioning profile for an explicit App ID authorized for Apple’s virtual HID entitlement. Build with your identity and profile:

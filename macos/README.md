@@ -1,6 +1,6 @@
 # PadRelay for macOS
 
-Native SwiftUI receiver for the PadRelay protocol. It listens on TCP `26760`, pairs with the phone using a six-digit code, and either publishes a virtual gamepad through IOKit or shows live input in Monitor mode.
+Native SwiftUI receiver for the PadRelay protocol. It listens on TCP `26760`, pairs with the phone using a six-digit code, and either publishes a virtual gamepad per player through IOKit or shows live input in Monitor mode.
 
 ## Build and run
 
@@ -19,15 +19,16 @@ ARCHS=universal ./macos/build.sh
 
 The output is `macos/build/PadRelay.app`. The build is ad-hoc signed by default and runs in **Monitor** mode.
 
-Run the protocol and HID-report tests:
+After building the app, run the protocol, HID-report, and arena combat tests:
 
 ```sh
 ./macos/test.sh
+node macos/preview/fighter.test.js
 ```
 
 ## Character preview
 
-The character preview opens on Sun Wukong. Choose a character by its English or Chinese name. The preview runs locally and responds to incoming reports in both receiver modes. Use the eye icon in the header to hide or restore the model; the live input monitor stays visible beside it. The app remembers your choice.
+Pair up to two phones with the same code. Each phone controls its own character. The preview appears when the first phone pairs and closes when the last one leaves. Select P1 or P2 in Live input to choose which player the keyboard, on-screen controls, and camera follow. The shared camera keeps both fighters in view. Choose a character by its English or Chinese name. The preview runs locally and responds to incoming reports in both receiver modes. Use the eye icon in the header to hide or restore the model; the live input monitor stays visible beside it. The app remembers your choice.
 
 | Action | Controller | Preview |
 | --- | --- | --- |
@@ -41,6 +42,10 @@ The character preview opens on Sun Wukong. Choose a character by its English or 
 | Fullscreen | | Fullscreen or F11. Escape returns to the dashboard. |
 
 Click inside the preview for keyboard controls. The model picker includes GLBs packaged from `server/assets` and compatible humanoid GLBs in `~/Library/Application Support/PadRelay/Characters/`. Reopen the picker after copying a file. Models with matching filenames in the user folder override the bundled copy. The build downloads the rendering dependencies with npm and packages them with the app. Pairing and animation work offline on a local network.
+
+### Two-player arena
+
+Pair both phones, choose a model for each player, and click **Fullscreen** to fight on Flower-Fruit Mountain. Each fighter has 100 HP. Land a strike with X, spin with RT, or use Y for a ground shockwave. B dodges and A jumps. A knocked-out fighter respawns after three seconds with one second of protection. Leaving fullscreen or disconnecting either phone ends the bout. Monitor mode supports the full arena.
 
 ## Modes
 
